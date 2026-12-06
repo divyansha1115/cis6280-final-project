@@ -85,78 +85,28 @@ class GoalPlanningAgent(LatentPolicyAgent):
     Goals are an ordered subgoal sequence; the index advances monotonically
     while ||z - g_m||_2^2 < tau * ||g_m - g_{m-1}||_2^2, with g_{-1} the latent of init_frame.
     Call reset(goal_frames, init_frame, seed) per episode and step(frame) every STRIDE steps.
-
-    Optional extra advance rules (all off by default, which reproduces the rule above exactly):
-      lookahead=N       jump to the closest of g_m..g_{m+N} when a later subgoal is closer than g_m.
-      timeout=T         advance one subgoal after T control steps on the same subgoal.
-      patience=P,       advance one subgoal when the closest distance reached on g_m has not
-      patience_tau=r    improved for P control steps and is below r * ||g_m - g_{m-1}||_2^2.
     """
 
-    ADVANCE_REASONS = ('none', 'threshold', 'lookahead', 'timeout', 'patience')
-
-    def __init__(self, policy_path, device='cuda', candidates=16, tau=.25, timeout=None, patience=None,
-                 patience_tau=None, lookahead=0, **kwargs):
-        if (patience is None) != (patience_tau is None):
-            raise ValueError('patience and patience_tau must be given together')
-        if timeout is not None and timeout <= 0 or patience is not None and patience <= 0:
-            raise ValueError('timeout and patience must be positive numbers of control steps')
-        if int(lookahead) != lookahead or lookahead < 0:
-            raise ValueError('lookahead must be a non-negative integer')
+    def __init__(self, policy_path, device='cuda', candidates=16, tau=.25, **kwargs):
         super().__init__(policy_path, device, **kwargs)
         self.candidates, self.tau = candidates, tau
-        self.timeout, self.patience, self.patience_tau, self.lookahead = timeout, patience, patience_tau, int(lookahead)
         self.goals = None
 
     def reset(self, goal_frames=None, init_frame=None, seed=None):
         if goal_frames is not None and init_frame is None:
             raise ValueError('init_frame is required with goal_frames')
         super().reset(seed)
-        self.frames, self.executed = [], []
+        self.frames, self.executed, self.index = [], [], 0
         self.last_distance = self.goals = self.gap = None
-        self._reset_goal_state()
         if goal_frames is not None:
             self.goals = self._encode(np.asarray(goal_frames))
             prev = torch.cat([self._encode(np.asarray(init_frame)[None]), self.goals[:-1]])
             self.gap = (self.goals-prev).square().sum(-1)
 
-    def _reset_goal_state(self):
-        self.index, self.last_reason = 0, 'none'
-        self._new_subgoal()
-
-    def _new_subgoal(self):
-        self._dwell, self._best, self._since_best = 0, float('inf'), 0
-
     def goal_index(self, z):
-        last, reason = len(self.goals)-1, 'none'
-        while self.index < last and \
+        while self.index < len(self.goals)-1 and \
                 (z-self.goals[self.index]).square().sum() < self.tau*self.gap[self.index]:
             self.index += 1
-            reason = 'threshold'
-        if self.lookahead and self.index < last:
-            window = self.goals[self.index:self.index+self.lookahead+1]
-            k = int((window-z).square().sum(-1).argmin())
-            if k:
-                self.index += k
-                reason = 'lookahead'
-        if reason != 'none':
-            self._new_subgoal()
-        elif self.index < last and (self.timeout is not None or self.patience is not None):
-            self._dwell += 1
-            distance = float((z-self.goals[self.index]).square().sum())
-            if distance < self._best:
-                self._best, self._since_best = distance, 0
-            else:
-                self._since_best += 1
-            if self.timeout is not None and self._dwell*STRIDE >= self.timeout:
-                reason = 'timeout'
-            elif self.patience is not None and self._since_best*STRIDE >= self.patience and \
-                    self._best < self.patience_tau*float(self.gap[self.index]):
-                reason = 'patience'
-            if reason != 'none':
-                self.index += 1
-                self._new_subgoal()
-        self.last_reason = reason
         return self.index
 
     @torch.no_grad()

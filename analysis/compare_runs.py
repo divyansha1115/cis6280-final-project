@@ -7,20 +7,18 @@ sample seed as the baseline. Prints a markdown table and writes <out>.json.
       --goals dataset/goals/scripted-val300-every80/goals.npz --out runs/screen1/compare
 """
 import argparse
-from collections import Counter
 import json
 from pathlib import Path
 
 import numpy as np
 
 STRIDE = 5
-REASONS = ('none', 'threshold', 'lookahead', 'timeout', 'patience')
 
 
 def run_stats(run_dir, goals):
     report = json.loads((run_dir/'summary.json').read_text())
     row = {s: i for i, s in enumerate(goals['seeds'].tolist())}
-    per_scene, stall, final_goal, n_goals, adv, early, ahead, behind, reasons = {}, [], [], [], 0, 0, [], [], Counter()
+    per_scene, stall, final_goal, n_goals, adv, early, ahead, behind = {}, [], [], [], 0, 0, [], []
     for r in report['episodes']:
         per_scene[r['scene_seed']] = r['max_placed']
         d = np.load(run_dir/r['trace'])
@@ -41,8 +39,6 @@ def run_stats(run_dir, goals):
         passed = np.where(gi > 0, ref[np.maximum(gi-1, 0)], 0)
         ahead.append(np.mean(passed > actual))
         behind.append(np.mean(ref[gi] < actual))
-        if 'advance_reason' in d.files:
-            reasons.update(REASONS[k] for k in d['advance_reason'][d['advance_reason'] > 0].tolist())
     n = len(per_scene)
     boxes = np.array(list(per_scene.values()))
     return dict(name=run_dir.name, config=report['config'], n=n, per_scene=per_scene,
@@ -50,7 +46,6 @@ def run_stats(run_dir, goals):
                 eq4=float((boxes >= 4).mean()), stall=float(np.mean(stall)), final_goal=float(np.mean(final_goal)),
                 n_goals=float(np.mean(n_goals)), early=early/max(adv, 1), advances_per_ep=adv/n,
                 ahead=float(np.mean(ahead)), behind=float(np.mean(behind)),
-                reasons_per_ep={k: v/n for k, v in reasons.items()},
                 agent_s=float(np.mean([r['agent_s'] for r in report['episodes']])))
 
 
@@ -78,13 +73,12 @@ def main():
     base.update(delta=0., se=0., better=0, same=base['n'], worse=0)
 
     print(f"| run | mean boxes | Δ vs base ± SE | better/same/worse | ≥2 | ≥3 | 4 | stall eps | final subgoal | "
-          f"early adv | time ahead | time behind | advances/ep by rule | agent_s ratio |")
+          f"early adv | time ahead | time behind | advances/ep | agent_s ratio |")
     print('|'+'---|'*14)
     for s in rows:
-        rules = ', '.join(f'{k} {v:.1f}' for k, v in sorted(s['reasons_per_ep'].items())) or '-'
         print(f"| {s['name']} | {s['mean']:.2f} | {s['delta']:+.2f} ± {s['se']:.2f} | {s['better']}/{s['same']}/{s['worse']} | "
               f"{s['ge2']:.0%} | {s['ge3']:.0%} | {s['eq4']:.0%} | {s['stall']:.0%} | {s['final_goal']:.1f}/{s['n_goals']:.1f} | "
-              f"{s['early']:.0%} | {s['ahead']:.0%} | {s['behind']:.0%} | {rules} | {s['agent_s']/base['agent_s']:.2f} |")
+              f"{s['early']:.0%} | {s['ahead']:.0%} | {s['behind']:.0%} | {s['advances_per_ep']:.1f} | {s['agent_s']/base['agent_s']:.2f} |")
     if args.out:
         for s in rows:
             s['per_scene'] = {str(k): v for k, v in s['per_scene'].items()}

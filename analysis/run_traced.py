@@ -1,4 +1,4 @@
-"""Run GoalPlanningAgent (any --config) like planning/evaluate.py, but save a full trace per episode.
+"""Run the baseline GoalPlanningAgent like planning/evaluate.py, but save a full trace per episode.
 
 Analysis only: the agent's behaviour is unchanged (same episode loop, seeding and actions as
 evaluate.py). Privileged simulator state is recorded for offline failure labelling and is never
@@ -7,8 +7,7 @@ shown to the agent.
 Each episode writes <out>/ep-<scene>-s<sample_seed>.npz with:
   frames        (B, 128, 256, 3) uint8   frame given to the agent at each decision (B = 359)
   z             (B, 192) f16             encoded latent of that frame
-  goal_index    (B,) int16               active subgoal index after the advance rules
-  advance_reason (B,) int8               index into GoalPlanningAgent.ADVANCE_REASONS for this decision
+  goal_index    (B,) int16               active subgoal index after the threshold rule
   goal_dist     (B,) f32                 ||z - g_active||^2
   goals         (M, 192) f16, gap (M,)   subgoal latents and ||g_m - g_{m-1}||^2
   cand_dist     (B, K) f32               predicted-final-latent distance to the subgoal, per candidate
@@ -59,7 +58,6 @@ def tracing_agent_class():
             self.history = (self.history+[(z-self.z_mean)/self.z_std])[-self.policy.cfg.context:]
             goal = self.goals[self.goal_index(z)]
             rec = dict(z=z.half().cpu().numpy(), goal_index=self.index,
-                       reason=self.ADVANCE_REASONS.index(self.last_reason),
                        goal_dist=float((z-goal).square().sum()))
             if not self.queue:
                 pctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
@@ -149,7 +147,6 @@ def run_episode(job):
         goal_dist=np.array([r['goal_dist'] for r in tr], np.float32),
         goals=agent.goals.half().cpu().numpy(), gap=agent.gap.float().cpu().numpy(),
         best=np.array([r['best'] for r in tr], np.int16),
-        advance_reason=np.array([r['reason'] for r in tr], np.int8),
         actions=np.asarray(actions, np.float32), placed=np.asarray(placed, np.int8),
         goal_xy=goal_xy, half_width=np.float32(half),
         sub_steps=ev._goals['data']['sub_steps'][ev._goals['row'][seed], :len(goal_frames)].astype(np.int32))
