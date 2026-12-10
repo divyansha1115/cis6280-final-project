@@ -38,69 +38,71 @@ from assignment.training.planning import evaluate as ev  # noqa: E402
 _agent = {}
 
 
-def tracing_agent_class():
+def tracing_agent_class(base):
+    """Subclass of the given planner class that records each decision without changing it:
+    step() is the planner's own, and candidate data is captured through its select() hook."""
     import torch
-    from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
-    from assignment.training.planning.agent import GoalPlanningAgent
 
-    class TracingGoalAgent(GoalPlanningAgent):
-        """GoalPlanningAgent.step, copied verbatim, with its intermediate values recorded."""
-
+    class Tracing(base):
         def reset(self, goal_frames=None, init_frame=None, seed=None):
             super().reset(goal_frames, init_frame, seed)
-            self.trace = []
+            self.trace, self._rec = [], {}
+
+        def select(self, frame, blocks, pred, goal):
+            best = super().select(frame, blocks, pred, goal)
+            self._rec.update(best=best, cand_actions=np.clip(
+                blocks[:, :8].float().cpu().numpy()*self.a_std+self.a_mean, -1, 1))
+            if pred is not None:
+                self._rec.update(cand_dist=self.last_distance.cpu().numpy(),
+                                 pred_final=pred[:, -1].half().cpu().numpy(),
+                                 pred_best=pred[best].half().cpu().numpy())
+            return best
 
         @torch.no_grad()
         def step(self, frame):
-            z = self._encode(frame[None])[0]
-            ctx = self.encoder.cfg.context
-            self.frames = (self.frames+[z])[-ctx:]
-            self.history = (self.history+[(z-self.z_mean)/self.z_std])[-self.policy.cfg.context:]
-            goal = self.goals[self.goal_index(z)]
-            rec = dict(z=z.half().cpu().numpy(), goal_index=self.index,
-                       goal_dist=float((z-goal).square().sum()))
-            if not self.queue:
-                pctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
-                n = self.candidates
-                blocks = self.policy.sample(torch.stack(pctx)[None].expand(n, -1, -1), self.generate,
-                                            self.n_steps, self.lag, self.generator)
-                best = 0
-                if n > 1:
-                    past = self.executed[len(self.executed)-len(self.frames)+1:] if len(self.frames) > 1 else []
-                    acts = torch.cat([torch.stack(past)[None].expand(n, -1, -1), blocks], 1) if past else blocks
-                    with self._autocast():
-                        pred = self.encoder.rollout(torch.stack(self.frames)[None].expand(n, -1, -1),
-                                                    self.encoder.action_encoder(acts), self.generate)
-                    self.last_distance = (pred[:, -1].float()-goal).square().sum(-1)
-                    best = int(self.last_distance.argmin())
-                    rec.update(cand_dist=self.last_distance.cpu().numpy(),
-                               pred_final=pred[:, -1].half().cpu().numpy(),
-                               pred_best=pred[best].half().cpu().numpy())
-                rec['best'] = best
-                raw = np.clip(blocks[best, :self.execute].cpu().numpy()*self.a_std+self.a_mean, -1, 1)
-                self.queue = list(raw.reshape(-1, STRIDE, RAW_ACTION_DIM))
-            block = self.queue.pop(0)
-            self.executed.append(torch.from_numpy((block.reshape(-1)-self.a_mean)/self.a_std).to(self.device))
-            self.trace.append(rec)
+            self._rec = {}
+            block = super().step(frame)
+            z = self.frames[-1]
+            goal = self.goals[self.index]
+            self.trace.append(dict(z=z.half().cpu().numpy(), goal_index=self.index,
+                                   goal_dist=float((z-goal).square().sum()),
+                                   approach=getattr(self, 'approaching', False),
+                                   select_mode=getattr(self, 'select_mode', 0), **self._rec))
             return block
 
-    return TracingGoalAgent
+    return Tracing
 
 
-def get_agent(checkpoint, world_model, config):
-    key = json.dumps([checkpoint, world_model, config], sort_keys=True)
+def agent_class(kind):
+    if kind == 'goal':
+        from assignment.training.planning.agent import GoalPlanningAgent
+        return GoalPlanningAgent
+    if kind == 'reach':
+        from assignment.training.planning.reach_agent import ReachPlanningAgent
+        return ReachPlanningAgent
+    if kind == 'approach':
+        from assignment.training.planning.reach_agent import ApproachPlanningAgent
+        return ApproachPlanningAgent
+    if kind == 'grasp':
+        from assignment.training.planning.grasp_agent import GraspPlanningAgent
+        return GraspPlanningAgent
+    raise ValueError(kind)
+
+
+def get_agent(kind, checkpoint, world_model, config):
+    key = json.dumps([kind, checkpoint, world_model, config], sort_keys=True)
     if key not in _agent:
         _agent.clear()
-        _agent[key] = tracing_agent_class()(checkpoint, 'cuda', world_model=world_model, **config)
+        _agent[key] = tracing_agent_class(agent_class(kind))(checkpoint, 'cuda', world_model=world_model, **config)
     return _agent[key]
 
 
 def run_episode(job):
-    checkpoint, world_model, config, seed, task_kwargs, resolution, goals, sample_seed, out = job
+    kind, checkpoint, world_model, config, seed, task_kwargs, resolution, goals, sample_seed, out = job
     from assignment.training.data.cache import STRIDE
     from assignment.training.data.signals import row_hand_parts, row_lifted
     from assignment.training.data.task import StackTaskEnv, TaskConfig
-    agent = get_agent(checkpoint, world_model, config)
+    agent = get_agent(kind, checkpoint, world_model, config)
     episode_seed = seed + 1_000_000*sample_seed
     goal_frames, init_frame = ev.scene_goal_frames(goals, seed)
     agent.reset(goal_frames, init_frame, episode_seed)
@@ -146,14 +148,18 @@ def run_episode(job):
         goal_index=np.array([r['goal_index'] for r in tr], np.int16),
         goal_dist=np.array([r['goal_dist'] for r in tr], np.float32),
         goals=agent.goals.half().cpu().numpy(), gap=agent.gap.float().cpu().numpy(),
-        best=np.array([r['best'] for r in tr], np.int16),
+        best=np.array([r.get('best', -1) for r in tr], np.int16),
+        approach=np.array([r['approach'] for r in tr], bool),
+        select_mode=np.array([r['select_mode'] for r in tr], np.int8),
+        plan_block=np.array([b for b, r in enumerate(tr) if 'cand_actions' in r], np.int16),
+        cand_actions=np.stack([r['cand_actions'] for r in tr if 'cand_actions' in r]).astype(np.float16),
         actions=np.asarray(actions, np.float32), placed=np.asarray(placed, np.int8),
         goal_xy=goal_xy, half_width=np.float32(half),
         sub_steps=ev._goals['data']['sub_steps'][ev._goals['row'][seed], :len(goal_frames)].astype(np.int32))
-    if 'cand_dist' in tr[0]:
-        arrays.update(cand_dist=np.stack([r['cand_dist'] for r in tr]),
-                      pred_final=np.stack([r['pred_final'] for r in tr]),
-                      pred_best=np.stack([r['pred_best'] for r in tr]))
+    if any('cand_dist' in r for r in tr):
+        arrays.update(cand_dist=np.stack([r['cand_dist'] for r in tr if 'cand_dist' in r]),
+                      pred_final=np.stack([r['pred_final'] for r in tr if 'cand_dist' in r]),
+                      pred_best=np.stack([r['pred_best'] for r in tr if 'cand_dist' in r]))
     for key in history[0]:
         arrays['truth_'+key] = np.stack([h[key] for h in history])
     path = Path(out)/f'ep-{seed}-s{sample_seed}.npz'
@@ -170,6 +176,7 @@ def main():
     p.add_argument('checkpoint', type=Path)
     p.add_argument('--world-model', type=Path, required=True)
     p.add_argument('--goals', type=Path, required=True)
+    p.add_argument('--kind', choices=('goal', 'reach', 'approach', 'grasp'), default='goal')
     p.add_argument('--config', default='{"candidates":16,"generate":16,"execute":1,"tau":0.25}')
     p.add_argument('--split', default='val')
     p.add_argument('--start-seed', type=int, default=100000)
@@ -194,7 +201,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     ctx = mp.get_context('spawn')
     gpus = [int(g) for g in args.gpus.split(',')]
-    jobs = [(str(args.checkpoint), str(args.world_model), config, s, task, args.resolution, str(args.goals),
+    jobs = [(args.kind, str(args.checkpoint), str(args.world_model), config, s, task, args.resolution, str(args.goals),
              args.sample_seed, str(args.out)) for s in seeds]
     t0 = time.time()
     with ProcessPoolExecutor(args.workers, mp_context=ctx, initializer=ev.init_worker,
@@ -203,7 +210,7 @@ def main():
     summary = ev.summarize(results, args.target_count)
     summary['mean_max_placed'] = float(np.mean([r['max_placed'] for r in results]))
     summary['mean_agent_s'] = float(np.mean([r['agent_s'] for r in results]))
-    report = dict(code=ev.code_version(), kind='goal-traced', policy=str(args.checkpoint),
+    report = dict(code=ev.code_version(), kind=args.kind+'-traced', policy=str(args.checkpoint),
                   world_model=str(args.world_model), config=config, split=args.split, goals=str(args.goals),
                   sample_seed=args.sample_seed, seeds=[seeds[0], seeds[-1]], task=task, summary=summary,
                   wall_s=round(time.time()-t0, 1), command=' '.join(sys.argv), episodes=results)
