@@ -115,6 +115,12 @@ class GoalPlanningAgent(LatentPolicyAgent):
         with self._autocast():
             return self.encoder.encode(x)[:, 0].float()
 
+    def select(self, frame, blocks, pred, goal):
+        """Index of the candidate chunk to execute. blocks: (n, generate, 125) normalized action
+        blocks; pred: (n, generate, D) predicted latents (None when n == 1). Default: the
+        candidate whose final predicted latent is closest to the active subgoal."""
+        return 0 if pred is None else int(self.last_distance.argmin())
+
     @torch.no_grad()
     def step(self, frame):
         if self.goals is None:
@@ -129,7 +135,7 @@ class GoalPlanningAgent(LatentPolicyAgent):
             n = self.candidates
             blocks = self.policy.sample(torch.stack(pctx)[None].expand(n, -1, -1), self.generate, self.n_steps,
                                         self.lag, self.generator)
-            best = 0
+            pred = None
             if n > 1:
                 # Pair the C-1 earlier context frames with the C-1 blocks executed after them,
                 # and the current frame with the n candidate chunks of length `generate`.
@@ -139,7 +145,7 @@ class GoalPlanningAgent(LatentPolicyAgent):
                     pred = self.encoder.rollout(torch.stack(self.frames)[None].expand(n, -1, -1),
                                                 self.encoder.action_encoder(acts), self.generate)
                 self.last_distance = (pred[:, -1].float()-goal).square().sum(-1)
-                best = int(self.last_distance.argmin())
+            best = self.select(frame, blocks, pred, goal)
             raw = np.clip(blocks[best, :self.execute].cpu().numpy()*self.a_std+self.a_mean, -1, 1)
             self.queue = list(raw.reshape(-1, STRIDE, RAW_ACTION_DIM))
         block = self.queue.pop(0)
