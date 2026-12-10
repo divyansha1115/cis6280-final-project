@@ -86,6 +86,9 @@ def agent_class(kind):
     if kind == 'grasp':
         from assignment.training.planning.grasp_agent import GraspPlanningAgent
         return GraspPlanningAgent
+    if kind == 'progress':
+        from assignment.training.planning.progress_agent import ProgressPlanningAgent
+        return ProgressPlanningAgent
     raise ValueError(kind)
 
 
@@ -176,7 +179,7 @@ def main():
     p.add_argument('checkpoint', type=Path)
     p.add_argument('--world-model', type=Path, required=True)
     p.add_argument('--goals', type=Path, required=True)
-    p.add_argument('--kind', choices=('goal', 'reach', 'approach', 'grasp'), default='goal')
+    p.add_argument('--kind', choices=('goal', 'reach', 'approach', 'grasp', 'progress'), default='goal')
     p.add_argument('--config', default='{"candidates":16,"generate":16,"execute":1,"tau":0.25}')
     p.add_argument('--split', default='val')
     p.add_argument('--start-seed', type=int, default=100000)

@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-GOAL_KINDS = ('goal', 'reach', 'approach', 'grasp')   # agents that take subgoal images
+GOAL_KINDS = ('goal', 'reach', 'approach', 'grasp', 'progress')   # agents that take subgoal images
 _worker = {}
 _goals = {}
 
@@ -81,6 +81,9 @@ def make_agent(kind, checkpoint, world_model, config):
         elif kind == 'grasp':
             from assignment.training.planning.grasp_agent import GraspPlanningAgent
             _worker[key] = GraspPlanningAgent(checkpoint, 'cuda', **kwargs)
+        elif kind == 'progress':
+            from assignment.training.planning.progress_agent import ProgressPlanningAgent
+            _worker[key] = ProgressPlanningAgent(checkpoint, 'cuda', **kwargs)
         else:
             raise ValueError(kind)
     return _worker[key]
@@ -164,7 +167,7 @@ def main():
     p.add_argument('--world-model', type=Path, default=None,
                    help="Optional world-model checkpoint path (overrides info['encoder'] in the policy checkpoint)")
     p.add_argument('--kind', choices=('df', *GOAL_KINDS), default='df')
-    p.add_argument('--goals', type=Path, default=None, help='goals.npz from assignment.training.planning.goals (--kind goal, reach, approach or grasp)')
+    p.add_argument('--goals', type=Path, default=None, help='goals.npz from assignment.training.planning.goals (--kind goal, reach, approach, grasp or progress)')
     p.add_argument('--configs', nargs='+', default=['{}'], help='JSON agent kwargs, e.g. {"generate": 16, "execute": 1}')
     p.add_argument('--split', default='val')
     p.add_argument('--start-seed', type=int, default=100000)
