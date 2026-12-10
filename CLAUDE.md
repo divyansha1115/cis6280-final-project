@@ -58,12 +58,15 @@ The `analysis/` tools (analysis only, not part of the agent):
 - `run_traced.py`: replays the `evaluate.py` episode loop with `GoalPlanningAgent` (any `--config`) and saves one `.npz` per episode. Each holds frames, latents, subgoal index, all candidate scores and predicted latents, actions, and the full privileged simulator history, plus a `summary.json` in the `evaluate.py` format. It reproduces `evaluate.py` results exactly; that was checked field by field.
 - `failure_analysis.py <trace dir> --goals ...`: labels failure modes with `signals.events()` and analyses subgoal stalls, world-model optimism and candidate spread. It writes `metrics.json`, `episodes.csv`, figures and failure videos.
 - `compare_runs.py <baseline trace dir> <trace dirs...> --goals ...`: compares runs on the same scenes and seed, scene by scene. It reports the change ± paired SE, scenes better/same/worse, the box-count rates, and subgoal diagnostics.
+- `probe_latents.py <trace dir>`: what the frame latents encode (decode probes with a hand + time control, and latent variance explained by hand vs box features). `hand_removal_checks.py` builds on it (`fit_mlp`, `episode_features`).
+- `hand_removal_checks.py <trace dir>`: offline checks of removing hand information from the latent distance.
+- `fit_close_dir.py <trace dir> [--check-truth]`: fits the reach planner's `CLOSE_DIR`/`CLOSED` from camera-only lift labels. Run it on training-scene traces.
 
 Gotchas:
 - `env.env.history` is a `deque(maxlen=31)` (`cube_pick/mixed_stacking.py`). To keep the full privileged history, copy each row as the episode runs.
 - One evaluation already uses both GPUs fully (about 10 episodes/min with `--workers 48` on 2× RTX 5090). Run one experiment at a time.
 - `agent_s` grows with GPU contention. Compare it only between runs with the same `--gpus`/`--workers` on an otherwise idle machine.
-- Each episode is seeded with `scene_seed + 1e6 * sample_seed`, so two planner variants behave identically until their decisions first differ. That makes scene-by-scene comparison effective. Even so, a 100-episode screen has a paired SE of about 0.05–0.10 boxes.
+- Each episode is seeded with `scene_seed + 1e6 * sample_seed`, so two planner variants behave identically until their decisions first differ. That makes scene-by-scene comparison effective. Episodes are bit-reproducible only on the same GPU with nothing else on it: another run sharing the GPU, or a different GPU, shifts the floating-point results enough to change an episode, e.g. scene 100287 went from 3 boxes to 2 under contention. Even so, a 100-episode screen has a paired SE of about 0.05–0.10 boxes.
 
 ## Course grading constraints (planning track)
 
@@ -71,10 +74,77 @@ Gotchas:
 - The agent may use only frames, subgoal images and the first frame. No simulator state, no simulator inside the agent, no rebuilding scenes from seeds, no per-scene hard-coding.
 - A config counts only if its mean `agent_s` per episode is at most 3× the baseline planner's on the same GPU.
 - Official numbers use 300 val scenes × sample seeds 0, 2, 3. Don't change scenes, seeds, horizon, target count or the metric. Performance points are computed on held-out scenes, so avoid tuning to the validation scenes.
+- The rubric's Method section must report any privileged state, scripted controllers or extra data used. the reach planners must disclose:
+  - Task-wide constants, identical in every scene:
+    - camera poses and field of view, from the scene XML;
+    - action scale and limits, and the nominal reset pose;
+    - goal zone (0.16, 0) ± 0.085;
+    - box colour palette (three materials).
+  - Constants fitted offline: `CLOSE_DIR`/`CLOSED`, the "hand closed" detector. Since 2026-12-10 they come from `analysis/fit_close_dir.py` on 64 baseline episodes on training-split scenes (`runs/trace-baseline-train64-s0`, subgoals `dataset/goals/scripted-train64-every80`), with camera-only lift labels (box detector + commanded hand), so no privileged data and no validation scenes are used. The old values had been fitted on validation traces with privileged lift labels. The agent never reads simulator state at test time.
+  - The approach move (`ApproachPlanningAgent`), which is a scripted controller. `ReachPlanningAgent` contains none.
+  - It does not use the episode seed or anything per scene.
 
 ## What has been tried
 
 - **Baseline diagnosis** (100 val scenes, seed 0, mean 1.53): in 98% of episodes the planner stays 400+ steps on one subgoal, with its closest approach at about 0.31 × the gap against the 0.25 threshold. The world model's 8-s predictions are optimistic: it predicts 43% of the distance to the subgoal closed, but only 12% is. About 35% of grasp attempts fail.
 - **Subgoal advance rules gave no gain and were reverted.** Tested: looser `tau` (0.35, 0.5), a dwell timeout, a stagnation/patience rule and a lookahead jump; the code is in commit `ab69435`. They remove the stalls but leave mean boxes unchanged or worse (lookahead −0.59), and grasp/lift behaviour doesn't change. The chosen candidate depends on the goal, but a random other-scene goal changes it about as often as the correct next subgoal. The selection signal is only weakly tied to real outcomes.
-- **Untested ideas:** committing to a plan longer (`execute` > 1), warm-starting from the previous plan, and more candidates (also needed for a score-vs-compute curve).
+- **Failure ranking** (100-scene baseline traces). Share of episodes where each stage fails: failed grasp 53%, drop 34%, no attempt at all 30%, tower collapse 11%, box placed beside the stack 6%. They group into three themes:
+  - **A, gives up (top priority):** 67% of all time is idle, with an empty hand and nothing attempted. After a failed grasp the robot never retries 44% of the time; after a drop, 40%.
+  - **B, imprecise hand placement:** grasps miss.
+  - **C, early release:** about half of the drops.
+- **Why the latent score can't fix this:** the latent L2 distance is dominated by hand pose (R² 0.25) rather than box positions (R² 0.08).
+- **Latent probe** (`analysis/probe_latents.py`, baseline val100 traces, 5-fold CV by scene, real-frame latents only; output in `runs/trace-baseline-val100-s0/analysis/probe_latents.json`):
+  - Hand features (commanded targets) explain 95% of latent variance (MLP; ridge 84%); box features 10%, and add only ~1% beyond the hand. So squared L2 between latents is essentially a hand-pose distance.
+  - Hand is fully decodable (wrist xyz, finger closure: R² 0.97–1.00).
+  - Task progress is decodable beyond what hand + episode time give (control in parentheses): box held 0.87 (0.65), highest box z 0.90 (0.50), stack count 0.75 (0.44), free-box count 0.76 (0.43). Nearest-free-box distance 0.78 is mostly hand (0.69).
+  - Individual box table positions are not: x/y R² ≤ 0.35 for short boxes (partly time), ≤ 0 for tall boxes. A latent box-position readout cost will not work; positions need the camera detector. A progress readout (held / stack count) or a hand-subspace projection might, but predicted latents were not probed yet.
+- **Hand removal from the latent distance: rejected offline** (`analysis/hand_removal_checks.py`, maps fit on even val100 episodes, scored on odd; output `runs/trace-baseline-val100-s0/analysis/hand_removal_checks.json`). Tried a linear projection and a nonlinear residual z − f(h(z)).
+  - Removal leaves 7% / 4% of latent variance and keeps progress readable, but the hand is still MLP-decodable from the remainder (R² 0.94 / 0.79).
+  - Every distance-level check got worse. Distance drop vs real progress over 8 s (AUROC): raw 0.62, linear 0.61, resid 0.55. Choice change with the correct next goal vs a random-scene goal: raw 80% vs 57%, linear 79% vs 61%, resid 69% vs 62%. Offline subgoal-advance replay: 400-step dwell in 96% of episodes raw, 100% for both; subgoal index vs stack count correlation 0.80 raw, 0.76 / 0.52.
+  - Positive: the world model's predicted latents do carry progress. Probes trained on real frames, applied to the chosen plan's prediction at 8 s: held R² 0.52 (persistence −0.10), top box z 0.65 (0.06). Among empty-hand frames, predicted held at 8 s ranks real grasps with AUROC 0.89; mild optimism (14% predicted vs 11% actual). But across the 16 candidates the decoded progress varies only 9–18% as much as over time, so there is little to select on. An explicit predicted-progress score is the remaining latent-side idea; its labels would have to come from the camera detector, not privileged state.
+- **Theme-A diagnosis** (32 scenes, seed 0; mean boxes: `candidates=16` 1.72, `candidates=1` 0.91, `execute=4` 1.16):
+  - When the hand is idle, only 22% of decisions have even one of the 16 candidates bring the hand within 4 cm of a free box.
+  - The chosen candidate reaches a box 13% of the time, about the same as a random pick (14%).
+  - P(any candidate reaches) barely grows with n: 14% at n = 1, 22% at n = 16.
+  - So the cause is weak proposals (the policy rarely proposes a reach) and a score that doesn't care whether a plan reaches. Plan switching is not the cause, so `execute` > 1 hurts.
+- **Reach-aware planner (in progress)**, `assignment/training/planning/reach_agent.py`, tests in `tests/test_reach_agent.py`. It has two classes, each with its own `--kind` in `evaluate.py` and `analysis/run_traced.py`:
+  - `ReachPlanningAgent` (`--kind reach`): selection only. `reach=false` reproduces the baseline, for ablations.
+  - `ApproachPlanningAgent` (`--kind approach`): adds the scripted approach move.
+  They hook in through `GoalPlanningAgent.select()` and `ReachPlanningAgent.act()`. It uses only camera frames, with fixed camera intrinsics and extrinsics and HSV colour thresholds; it does not read simulator state.
+  - **Box detection:** colour blobs, triangulated across the front and side views. Offline: 100% of resting boxes found, 0.9 cm 3D error.
+  - **Hand position:** dead reckoning, by replaying the commanded actions through the action scale and clipping. Error 0.8–2.5 cm.
+  - **"Holding" test:** commanded finger closure along a learned direction above 1.5, or a detected box within 6 cm of the hand.
+  - **Option 1 (`ReachPlanningAgent`):** while the hand is empty, pick the candidate whose replayed hand path comes closest to a free box (a box outside the goal zone). The latent distance breaks ties within 1 cm. Offline, this picks a reaching candidate 22% of the time vs 13% for the baseline.
+  - **Option 3 (`ApproachPlanningAgent`):** after `approach_wait_steps` = 30 control steps (3 s, 6 decisions) with an empty hand and no plan heading for a box, a scripted wrist move rises and then flies above the nearest free box. It only moves the wrist, not the fingers. It runs for at most `approach_max_steps` = 80 steps (8 s), followed by a cooldown of `approach_cooldown_steps` = 40 steps (4 s). All agent durations are in control steps, not decisions. A 3 s wait is a hair trigger: it fired 21 times in scene 100287, which got worse. A longer wait is untested. Because it is a scripted controller, it must be disclosed in the report, and we should check with the TAs that it is allowed.
+  - **Hook:** `GoalPlanningAgent.select()` is a new hook. Its default reproduces the baseline exactly.
+  - **First test:** `runs/diag/run_reach.sh` runs reach1 (option 1) and reach13 (options 1 + 3) on the same 32 scenes. Compare against `runs/diag/base16` with `compare_runs.py`.
+  - **Result** (32 scenes, seed 0):
+    - reach1: 2.06 (+0.34 ± 0.16, 13 better / 5 worse).
+    - reach13: 2.12 (+0.41 ± 0.22, 15 better / 9 worse). Approach mode is 6.8% of decisions and triggers in 31 of 32 episodes.
+    - Idle time drops from 71% to 56% (reach1) and 46% (reach13). Retry after a failed grasp rises from 39% to 73% / 84%.
+    - `agent_s` ratio ≈ 1.6. This is measured under GPU contention (concurrent runs) and still needs a clean measurement.
+- **Plan:**
+  1. ~~Run the 32-scene screen.~~ Done; both options help.
+  2. ~~Confirm on 100 scenes with seed 0.~~ Done (`runs/run_reach_val100.sh` → `runs/trace-reach-val100-s0`, against `runs/trace-baseline-val100-s0`; same tool and settings, each run alone on the GPUs):
+     - `ReachPlanningAgent`: 1.95 vs 1.53 (+0.42 ± 0.09; 44 better / 42 same / 14 worse).
+     - Share of episodes with ≥2 boxes 48% → 70%, ≥3 13% → 23%.
+     - Idle time 71% → 54%. Retry after a failed grasp 56% → 80%, after a drop 60% → 84%.
+     - `agent_s` ratio 1.07.
+     - With the camera-fit `CLOSE_DIR`/`CLOSED` (`runs/trace-reach-camclose-val100-s0`): 1.98 (+0.45 ± 0.10 vs baseline; 46/39/15), +0.03 ± 0.05 vs the old constants (8 better / 86 same / 6 worse), ≥3 boxes 28%, `agent_s` ratio 1.06. Camera lift labels vs true lifts (analysis only): precision 93%, recall 83%; fitted direction has cosine 0.89 with the old one.
+  3. ~~Check that `agent_s` stays under the 3× cap.~~ 0.99× on the official runs.
+  4. ~~Do the official 300 × {0, 2, 3} runs.~~ Done 2026-12-10 (`runs/run_official300.sh` → `runs/official300/{reach,goal}-s{0,2,3}`, official evaluate.py command, each run alone on both GPUs, 48 workers, camera-fit constants):
+     - Baseline `GoalPlanningAgent`: 1.39 mean boxes (seeds 1.40 / 1.37 / 1.39; README 1.41). ≥1 85.4%, ≥2 41.3%, ≥3 9.8%, 4 2.3%, grasp 99.4%.
+     - `ReachPlanningAgent`: **2.02** (2.04 / 2.04 / 1.99). ≥1 96.2%, ≥2 71.8%, ≥3 28.4%, 4 5.9%, grasp 100%.
+     - Paired: +0.63 ± 0.04 (95% CI 0.57–0.70, scene-level); per seed +0.64 / +0.67 / +0.60; 487 better / 293 same / 120 worse of 900 episodes. `agent_s` ratio 0.99.
+- **Next themes:** B, grasp precision (servo the hand onto the detected box), then C, early release.
+- **Theme-B diagnosis** (`analysis/grasp_diagnosis.py` on `runs/trace-reach-camclose-val100-s0`; 510 grasp attempts, 35% fail; output in its `analysis/grasp_diagnosis/`):
+  - XY offset of the commanded grasp point from the box centre at first contact is the strongest predictor (AUROC 0.79): median 2.9 cm in failures vs 1.1 cm in successes. Failure rate by offset: <1 cm 15%, 1–2 cm 24%, 2–3 cm 41%, 3–4 cm 47%, >4 cm 84%.
+  - Failures also grip higher on the box (2.2 vs 1.2 cm above centre), on more rotated boxes (6° vs 0.3°; the wrist only translates), and on tall boxes (41% vs 29% for short). No thumb contact means 77% failure. Material barely matters.
+  - The agent can see the misalignment: its own estimate 0.5 s before contact (detector + commanded hand) has median error 0.5 cm and predicts failure nearly as well (AUROC 0.74 vs 0.76 for the true offset): it sees <1 cm → 14% fail, >3 cm → 73%.
+  - Correlational. Next: oracle alignment ceiling run (diagnostic only), then selection-only precision rule.
+- **Grasp mode**: `GraspPlanningAgent` in `assignment/training/planning/grasp_agent.py` (`--kind grasp` in `evaluate.py` and `run_traced.py`; tests in `tests/test_grasp_agent.py`), a subclass of `ReachPlanningAgent`; `grasp=false` reproduces the reach planner. Selection only, no scripted control. The 100-scene run below was made with the same logic before it moved out of `reach_agent.py` (as `--kind reach --config '{"grasp": true}'`); a rerun of 8 scenes with `--kind grasp` made identical decisions. When the fingers are open and a resting free box is within 8 cm (XY) of the grasp point, replay each candidate to the step its fingers close and run the one (world model breaks ties within 1 cm) whose grasp point is closest to the box centre (XY + 0.5 × height error from 1.2 cm above centre), if that is ≤ 2 cm; else the reach rule. Note: `hand_empty()` is False within 6 cm of a box, so before this the last approach was always chosen by the world model alone. `run_traced.py` now saves `select_mode` (0 world model, 1 reach, 2 grasp).
+  - 100 val scenes, seed 0 (`runs/trace-grasp-val100-s0`): **2.16** vs reach 1.98 (+0.18 ± 0.09; 28 better / 55 same / 17 worse), vs baseline +0.63 ± 0.12. ≥2 78%, ≥3 34%, 4 boxes 10% (reach 3%). Grasp mode is 5.8% of decisions. Grasp failure rate 34.9% → 31.3%. `agent_s` ratio ≈ 1.0 (CPU-busy machine during the run). Not yet confirmed on 300 × 3.
+  - Selection headroom is small (offline, reach-camclose traces, saved `cand_actions`): open fingers with a free box within 8 cm in 28% of decisions; only 55% of those have any candidate closing within 4 s, and the best closes within 2 cm in only 20%. Candidates close in nearly the same place (median vs best: 0.3 cm). Where a ≤2 cm candidate exists, the executed one was 1.6 cm vs 1.2 cm best. Bigger precision gains need steering the proposals, not selecting among them.
+- **Still untested:** warm-starting from the previous plan, and more candidates (also needed for a score-vs-compute curve).
+- **GPU memory:** each evaluation worker needs about 1.2 GB per GPU. Two concurrent runs at 32 workers each ran out of memory; 24 each works.
 
