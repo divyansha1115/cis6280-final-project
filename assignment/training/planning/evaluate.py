@@ -26,7 +26,6 @@ AGENTS = {
     'reach': ('reach_agent', 'ReachPlanningAgent'),
     'approach': ('reach_agent', 'ApproachPlanningAgent'),
     'grasp': ('grasp_agent', 'GraspPlanningAgent'),
-    'progress': ('progress_agent', 'ProgressPlanningAgent'),
 }
 GOAL_KINDS = tuple(k for k in AGENTS if k != 'df')
 _worker = {}

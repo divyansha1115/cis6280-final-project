@@ -9,11 +9,10 @@ except ImportError:
 
 @unittest.skipIf(torch is None, 'torch is not installed')
 class PathAgent(unittest.TestCase):
-    def _choose(self, pred, goal, path=True, horizon=None):
+    def _choose(self, pred, goal, path=True):
         from assignment.training.planning.path_agent import PathPlanningAgent
         agent = PathPlanningAgent.__new__(PathPlanningAgent)
         agent.path = path
-        agent.horizon = horizon
         agent.last_distance = (pred[:, -1]-goal).square().sum(-1)   # what GoalPlanningAgent.step computes
         return agent.select(None, None, pred, goal)
 
@@ -33,13 +32,6 @@ class PathAgent(unittest.TestCase):
         # both candidates move monotonically toward the subgoal: closest point = last point
         pred = torch.tensor([[[2., 0.], [6., 0.]], [[3., 0.], [8., 0.]]])
         self.assertEqual(self._choose(pred, goal), self._choose(pred, goal, path=False))
-
-    def test_horizon_ignores_blocks_past_it(self):
-        goal = torch.tensor([10., 0.])
-        # candidate 0 reaches the subgoal only at the second block; candidate 1 is nearer at the first
-        pred = torch.tensor([[[0., 0.], [10., 0.]], [[5., 0.], [5., 0.]]])
-        self.assertEqual(self._choose(pred, goal), 0)
-        self.assertEqual(self._choose(pred, goal, horizon=1), 1)
 
     def test_falls_back_to_the_baseline_with_a_single_candidate(self):
         from assignment.training.planning.path_agent import PathPlanningAgent

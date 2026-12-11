@@ -23,18 +23,14 @@ class PathPlanningAgent(GoalPlanningAgent):
     """GoalPlanningAgent that runs the candidate whose predicted path comes closest to the active subgoal.
 
     path: False scores only the final predicted latent (reproduces GoalPlanningAgent, for ablations).
-    horizon: if set, only the first `horizon` predicted blocks are scored (None: all of them).
     """
 
-    def __init__(self, policy_path, device='cuda', path=True, horizon=None, **kwargs):
+    def __init__(self, policy_path, device='cuda', path=True, **kwargs):
         super().__init__(policy_path, device, **kwargs)
         self.path = path
-        self.horizon = horizon
 
     def path_distance(self, pred, goal):
         """Closest squared latent distance to goal (D,) along each predicted path pred (n, T, D): (n,)."""
-        if getattr(self, 'horizon', None):
-            pred = pred[:, :self.horizon]
         return (pred.float()-goal).square().sum(-1).min(1).values
 
     def select(self, frame, blocks, pred, goal):
