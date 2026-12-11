@@ -88,6 +88,24 @@ The tools in [`analysis/`](analysis/) are for analysis only; none is used by an 
 - `hand_removal_checks.py` shows that projecting the hand out of the latent distance makes the subgoal score worse.
 - `grasp_diagnosis.py` shows that grasps fail mostly when the hand closes off-centre (under 1 cm: 15% fail; over 4 cm: 84%).
 
+### Colour-free alternative: whole-path score
+
+`PathPlanningAgent` ([`assignment/training/planning/path_agent.py`](assignment/training/planning/path_agent.py), `--kind path`) uses no perception at all: no colour thresholds, no box detector, no fitted constants. It changes one thing in the baseline `GoalPlanningAgent`, the score of each candidate chunk. The baseline compares only the chunk's **last** predicted latent (8 s ahead) with the active subgoal; `PathPlanningAgent` runs the chunk whose predicted latent comes **closest to the subgoal at any of its 16 blocks**:
+
+```
+baseline:  cost = ||z_hat_16 - g_m||^2
+path:      cost = min over t = 1..16 of ||z_hat_t - g_m||^2
+```
+
+A chunk that passes through the subgoal state part-way and then moves on no longer loses, although only its first block is executed before replanning. The rollouts are the ones the baseline already computes, so planning time is unchanged. This is the planning README's suggestion to "score the whole predicted trajectory instead of only its last latent".
+
+| Planner (300 validation scenes × seeds 0, 2, 3) | ≥1 | ≥2 | ≥3 | 4 | Grasp | Mean boxes |
+|---|---|---|---|---|---|---|
+| `GoalPlanningAgent` (baseline, rerun here) | 85.4% | 41.3% | 9.8% | 2.3% | 99.4% | 1.39 |
+| **`PathPlanningAgent`** | **86.3%** | **54.7%** | **23.4%** | **7.9%** | **99.6%** | **1.72** |
+
+Paired over the same scenes and seeds: **+0.33 boxes** (95% CI +0.25 to +0.42; +0.31 / +0.35 / +0.34 by seed), better in 369, same in 311 and worse in 220 of 900 episodes, at **0.99×** the baseline's planning time. To reproduce, run the benchmark command above with `--kind path` (same `--configs`) and compare with `analysis/compare_official.py runs/official300/goal runs/official300/path`. These runs were made with an earlier experimental class that computed the same score; see `CLAUDE.md`.
+
 ### Exploratory: grasp-precision mode
 
 `GraspPlanningAgent` ([`assignment/training/planning/grasp_agent.py`](assignment/training/planning/grasp_agent.py), `--kind grasp`) adds one rule to the reach planner: when the fingers are open next to a resting box, run the candidate whose fingers close nearest the box centre. On the first 100 validation scenes with seed 0 it scored 2.16 against 1.98 for the reach planner (+0.18 ± 0.09). This is not yet confirmed on the full benchmark and is not part of the numbers above.

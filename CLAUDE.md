@@ -34,7 +34,7 @@ Pipeline commands with their full arguments are in `assignment/training/README.m
 - **`assignment/training/`**: the canonical pipeline code.
   - `data/`: `task.py` (`StackTaskEnv`, `TaskConfig`, the 1795-step four-box task with privileged features), `scripted.py` and `teacher.py` (scripted controller and the privileged BC teacher that produce demonstrations), `signals.py` (action noise, rewards, events), `recording.py` (v0.3 trajectory format), `cache.py` (frame and action cache, which defines `STRIDE = 5` and `RAW_ACTION_DIM = 25`), `encode.py` (latent memmap).
   - `training/`: `jepa.py` (`StackJEPA`: encoder to a 192-D latent, a predictor with context 3, and an inverse-dynamics term or LeWM SIGReg), `policy.py` (`DFPolicy`, a diffusion-forcing policy over 16 action blocks), `finetune_onpolicy.py` (finetunes only the predictor and action encoder; the encoder stays frozen so the latents, the policy and the subgoals stay valid).
-  - `planning/`: `agent.py` (`LatentPolicyAgent`, `GoalPlanningAgent`), `goals.py` (subgoal rendering), `evaluate.py` (parallel closed-loop evaluation, one JSON report per (checkpoint, config, seed)).
+  - `planning/`: `agent.py` (`LatentPolicyAgent`, `GoalPlanningAgent`), `goals.py` (subgoal rendering), `evaluate.py` (parallel closed-loop evaluation, one JSON report per (checkpoint, config, seed); `AGENTS` maps each `--kind` to its class, and `run_traced.py` uses the same table). Our planners: `path_agent.py`, `reach_agent.py`, `grasp_agent.py`, `progress_agent.py`.
 - **Compatibility layers**: most `cube_pick/stack_*.py` files (for example `stack_jepa.py`, `stack_bc.py`) and many `scripts/*.py` files are thin re-exports or wrappers of `assignment.training.*`. Edit the `assignment/` module, not the wrapper. `assignment/training/_cli.py` runs a `scripts/` file as a module and registers it in `sys.modules` so that worker processes can unpickle its functions.
 
 ### Key conventions
@@ -67,6 +67,50 @@ Gotchas:
 - One evaluation already uses both GPUs fully (about 10 episodes/min with `--workers 48` on 2× RTX 5090). Run one experiment at a time.
 - `agent_s` grows with GPU contention. Compare it only between runs with the same `--gpus`/`--workers` on an otherwise idle machine.
 - Each episode is seeded with `scene_seed + 1e6 * sample_seed`, so two planner variants behave identically until their decisions first differ. That makes scene-by-scene comparison effective. Episodes are bit-reproducible only on the same GPU with nothing else on it: another run sharing the GPU, or a different GPU, shifts the floating-point results enough to change an episode, e.g. scene 100287 went from 3 boxes to 2 under contention. Even so, a 100-episode screen has a paired SE of about 0.05–0.10 boxes.
+
+## Traces for review: baseline vs whole-path planner
+
+The traces live on the workstation (ws) under this checkout, `/mnt/nvme1n1p1/home/div11/world_model_class/cis6280-final-project/runs/` (gitignored, not in git). The `users` group can read them, but only div11 can write there. Anyone else should treat the checkout as read-only and write their own outputs to a separate directory. The repo's `.venv` can be used as is: `/mnt/nvme1n1p1/home/div11/world_model_class/cis6280-final-project/.venv/bin/python`.
+
+Both runs cover the first 100 val scenes with policy seed 0. Episodes are paired by scene: same scene, same seed, so the two planners behave identically until their first different decision.
+- `runs/trace-baseline-val100-s0`: `GoalPlanningAgent`, 1.53 mean boxes.
+- `runs/trace-traj-min-val100-s0`: whole-path score, 1.86 mean boxes. It was recorded as `--kind traj --config '{"score":"min"}'`, which makes the same decisions as today's `PathPlanningAgent` (`--kind path`).
+
+Each run holds:
+- `summary.json`: the `evaluate.py` report; per-episode results are under `episodes`.
+- `ep-<scene>-s0.npz`: one per episode. Per decision (every 5 control steps, ~359 per episode):
+  - `frames`: camera input (128×256×3);
+  - `z`: frame latent;
+  - `goal_index`, `goal_dist`: active subgoal and its latent distance;
+  - `cand_dist`: the score of each of the 16 candidates;
+  - `best`: the chosen candidate;
+  - `cand_actions`: candidate action chunks;
+  - `pred_final`: predicted final latents;
+  - `pred_best`: the chosen plan's predicted latents.
+
+  Per episode: `goals` (subgoal latents) and `gap`. Per control step:
+  - `actions`;
+  - `placed`: boxes stacked (0..4);
+  - `truth_object_*`: privileged box poses, contacts and support, for analysis only.
+
+  In both runs, `cand_dist` is the final-latent distance. That is the baseline's score, but not the whole-path run's. The traces keep the full predicted path only for the chosen candidate (`pred_best`), so the whole-path score of the other candidates can't be recovered from them.
+- `analysis/`: output of `analysis/failure_analysis.py`:
+  - `metrics.json`;
+  - `episodes.csv`: one row per episode, with outcome, failure label and subgoal stats;
+  - `fig_*.png`;
+  - `videos/*.mp4`: failure episodes, live view above and active subgoal below.
+
+  The baseline's `analysis/` also has the latent probe outputs.
+
+Comparisons already made:
+- `runs/compare-trajmin-vs-base.json`: the 100-scene paired comparison.
+- `runs/official300/compare-trajmin.md`: the official 300 × {0, 2, 3} table. The official runs are `evaluate.py` reports only, without traces.
+
+To redo a comparison without writing into the checkout:
+
+    python analysis/compare_runs.py runs/trace-baseline-val100-s0 runs/trace-traj-min-val100-s0 --goals dataset/goals/scripted-val300-every80/goals.npz --out <your dir>/compare
+
+`failure_analysis.py` writes into `<trace dir>/analysis/`. To run it on another trace, make a directory of your own with symlinks to that trace's `summary.json` and `ep-*.npz` files, and run it on that directory.
 
 ## Course grading constraints (planning track)
 
@@ -146,6 +190,16 @@ Gotchas:
   - 100 val scenes, seed 0 (`runs/trace-grasp-val100-s0`): **2.16** vs reach 1.98 (+0.18 ± 0.09; 28 better / 55 same / 17 worse), vs baseline +0.63 ± 0.12. ≥2 78%, ≥3 34%, 4 boxes 10% (reach 3%). Grasp mode is 5.8% of decisions. Grasp failure rate 34.9% → 31.3%. `agent_s` ratio ≈ 1.0 (CPU-busy machine during the run). Not yet confirmed on 300 × 3.
   - Selection headroom is small (offline, reach-camclose traces, saved `cand_actions`): open fingers with a free box within 8 cm in 28% of decisions; only 55% of those have any candidate closing within 4 s, and the best closes within 2 cm in only 20%. Candidates close in nearly the same place (median vs best: 0.3 cm). Where a ≤2 cm candidate exists, the executed one was 1.6 cm vs 1.2 cm best. Bigger precision gains need steering the proposals, not selecting among them.
 - **Progress-first planner: no gain, not adopted.** `ProgressPlanningAgent` (`assignment/training/planning/progress_agent.py`, `--kind progress`, tests in `tests/test_progress_agent.py`) extends the grasp planner: a linear meter reads (held, stacked) off each candidate's predicted final latent (score stacked + 0.5 × held); if the best beats the current frame by `progress_margin`, only candidates within 0.15 of it stay, then the grasp rule, reach rule, world model. Meter fitted by `analysis/fit_progress_meter.py` on `runs/trace-baseline-train64-s0` with camera-only labels (held agrees with truth 96.5%, stacked exact 87%; CV R² 0.76 / 0.68). On training traces a predicted gain ≥ 0.5 precedes a real gain of +0.33 in 8 s. 100 val scenes, seed 0, vs the grasp planner (2.16): margin 0.5 → 2.13 (−0.03 ± 0.14; 38/23/39), filter active 19% of decisions; margin 0.3 → 2.10 (−0.06 ± 0.14; 38/28/34), active 36%. It changes most episodes but nets nothing.
+- **Whole-path score (colour-free; README idea "score the whole predicted trajectory"): `PathPlanningAgent`** (`assignment/training/planning/path_agent.py`, `--kind path`, tests in `tests/test_path_agent.py`), a subclass of `GoalPlanningAgent`: it runs the candidate whose predicted latent comes closest to the active subgoal at any of its 16 blocks (`min_t ||z_hat_t - g_m||^2`) instead of at the last block. Everything else is the baseline's; `path=false` reproduces it. No colour thresholds, simulator state or extra data. The runs below were made with an earlier experimental class (`TrajectoryPlanningAgent`, `--kind traj --config '{"score": "min"}'`, removed; its `lookahead` option hurt). A rerun of 8 scenes with `--kind path` made identical decisions in 7 episodes; the 8th diverged at step 740 after its frame latents had already differed (GPU floating point, not the score).
+  - 32-scene screen (`runs/screen2`, two runs sharing the GPUs, vs the first 32 scenes of the baseline trace, 1.69): `score=min` 1.84 (+0.16 ± 0.22); `score=min, lookahead=1` 1.03 (−0.66 ± 0.21, 2/13/17): pulls toward later subgoals too early, like the old lookahead rule. Dropped.
+  - 100 val scenes, seed 0 (`runs/trace-traj-min-val100-s0`, alone): 1.86 vs 1.53 (+0.33 ± 0.13; 41/38/21); stall episodes 98% → 82%, advances/ep 7.1 → 10.2; `agent_s` 1.05×.
+  - **Official 300 × {0, 2, 3}** (`runs/run_trajmin300.sh` → `runs/official300/trajmin-s*`, same command and settings as `goal-s*`, alone on both GPUs; table in `runs/official300/compare-trajmin.md`): **1.72** (1.72 / 1.72 / 1.73) vs baseline 1.39: paired **+0.33 ± 0.04** (95% CI 0.25–0.42; +0.31 / +0.35 / +0.34 by seed; 369 better / 311 same / 220 worse of 900). ≥1 86.3%, ≥2 54.7%, ≥3 23.4%, 4 7.9%. **`agent_s` ratio 0.99** (3× cap). The reach planner (colour detection) remains higher at 2.02.
+  - **Tried on top of it and hurt (first 32 val scenes, seed 0, vs `PathPlanningAgent` on the same scenes, 1.84; `runs/screen3`):**
+    - Lateness penalty, cost = min_t (d_t / gap_m + 0.2 · t / T): **1.25 (−0.59 ± 0.18; 4/13/15)**. Early subgoal advances 12% → 22%: it favours plans that copy the subgoal's hand pose quickly over the slower box work. Option removed.
+    - CEM, one round (Gaussian fitted element-wise to the 4 best chunks, 16 new chunks clipped to valid actions, best of all 32 by the whole-path score): **1.28 (−0.56 ± 0.25; 5/11/16)**. A CEM chunk was chosen in 59% of decisions: off-policy chunks exploit the world model's optimism (they are predicted to reach the subgoal and don't); early advances 12% → 27%. Code removed (it needed a `predict()`/`refine()` split of `GoalPlanningAgent.step`, also reverted).
+    - Near-path score, min over only the first k predicted blocks (`horizon` option, kept so the screen can be reproduced; two runs sharing the GPUs): **k = 4: 0.94 (−0.91 ± 0.20; 3/9/20); k = 8: 1.00 (−0.84 ± 0.22; 3/11/18)**; ≥3 boxes 22% → 0%, stall episodes 81% → 97%, early advances 12% → 22–24%. A short window rewards plans that match the subgoal's hand pose right away; the far end of the 8-s prediction is what carries the slower box work, so the full horizon is needed.
+    - Pattern: every change that favours plans which look like the subgoal sooner (lateness penalty, near-path score, lookahead to the next subgoal) or that searches harder against the world model (CEM) hurt, and each raised early subgoal advances. The full 8-s whole-path score is the one that helped.
+  - Not ported into `GoalPlanningAgent` / `colab.ipynb` (the README's planner entry point); not yet tried together with the reach/grasp rules.
 - **Still untested:** warm-starting from the previous plan, and more candidates (also needed for a score-vs-compute curve).
 - **GPU memory:** each evaluation worker needs about 1.2 GB per GPU. Two concurrent runs at 32 workers each ran out of memory; 24 each works.
 

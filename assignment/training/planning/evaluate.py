@@ -17,7 +17,18 @@ import time
 
 import numpy as np
 
-GOAL_KINDS = ('goal', 'reach', 'approach', 'grasp', 'progress')   # agents that take subgoal images
+# --kind -> agent class (module in assignment.training.planning, class name). Every kind but 'df' is a
+# goal-conditioned planner that takes subgoal images.
+AGENTS = {
+    'df': ('agent', 'LatentPolicyAgent'),
+    'goal': ('agent', 'GoalPlanningAgent'),
+    'path': ('path_agent', 'PathPlanningAgent'),
+    'reach': ('reach_agent', 'ReachPlanningAgent'),
+    'approach': ('reach_agent', 'ApproachPlanningAgent'),
+    'grasp': ('grasp_agent', 'GraspPlanningAgent'),
+    'progress': ('progress_agent', 'ProgressPlanningAgent'),
+}
+GOAL_KINDS = tuple(k for k in AGENTS if k != 'df')
 _worker = {}
 _goals = {}
 
@@ -60,32 +71,21 @@ def init_worker(counter, gpus):
     torch.set_num_threads(1)
 
 
+def agent_class(kind):
+    """The agent class for a --kind (imported on first use)."""
+    import importlib
+    module, name = AGENTS[kind]
+    return getattr(importlib.import_module(f'assignment.training.planning.{module}'), name)
+
+
 def make_agent(kind, checkpoint, world_model, config):
     key = (kind, checkpoint, world_model, json.dumps(config, sort_keys=True))
     if key not in _worker:
         _worker.clear()
-        from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAgent
         kwargs = dict(config)
         if world_model:
             kwargs.setdefault('world_model', world_model)
-        if kind == 'df':
-            _worker[key] = LatentPolicyAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'goal':
-            _worker[key] = GoalPlanningAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'reach':
-            from assignment.training.planning.reach_agent import ReachPlanningAgent
-            _worker[key] = ReachPlanningAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'approach':
-            from assignment.training.planning.reach_agent import ApproachPlanningAgent
-            _worker[key] = ApproachPlanningAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'grasp':
-            from assignment.training.planning.grasp_agent import GraspPlanningAgent
-            _worker[key] = GraspPlanningAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'progress':
-            from assignment.training.planning.progress_agent import ProgressPlanningAgent
-            _worker[key] = ProgressPlanningAgent(checkpoint, 'cuda', **kwargs)
-        else:
-            raise ValueError(kind)
+        _worker[key] = agent_class(kind)(checkpoint, 'cuda', **kwargs)
     return _worker[key]
 
 
@@ -166,8 +166,8 @@ def main():
     p.add_argument('checkpoints', nargs='+', type=Path)
     p.add_argument('--world-model', type=Path, default=None,
                    help="Optional world-model checkpoint path (overrides info['encoder'] in the policy checkpoint)")
-    p.add_argument('--kind', choices=('df', *GOAL_KINDS), default='df')
-    p.add_argument('--goals', type=Path, default=None, help='goals.npz from assignment.training.planning.goals (--kind goal, reach, approach, grasp or progress)')
+    p.add_argument('--kind', choices=tuple(AGENTS), default='df')
+    p.add_argument('--goals', type=Path, default=None, help='goals.npz from assignment.training.planning.goals (every --kind but df)')
     p.add_argument('--configs', nargs='+', default=['{}'], help='JSON agent kwargs, e.g. {"generate": 16, "execute": 1}')
     p.add_argument('--split', default='val')
     p.add_argument('--start-seed', type=int, default=100000)

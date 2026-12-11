@@ -73,30 +73,11 @@ def tracing_agent_class(base):
     return Tracing
 
 
-def agent_class(kind):
-    if kind == 'goal':
-        from assignment.training.planning.agent import GoalPlanningAgent
-        return GoalPlanningAgent
-    if kind == 'reach':
-        from assignment.training.planning.reach_agent import ReachPlanningAgent
-        return ReachPlanningAgent
-    if kind == 'approach':
-        from assignment.training.planning.reach_agent import ApproachPlanningAgent
-        return ApproachPlanningAgent
-    if kind == 'grasp':
-        from assignment.training.planning.grasp_agent import GraspPlanningAgent
-        return GraspPlanningAgent
-    if kind == 'progress':
-        from assignment.training.planning.progress_agent import ProgressPlanningAgent
-        return ProgressPlanningAgent
-    raise ValueError(kind)
-
-
 def get_agent(kind, checkpoint, world_model, config):
     key = json.dumps([kind, checkpoint, world_model, config], sort_keys=True)
     if key not in _agent:
         _agent.clear()
-        _agent[key] = tracing_agent_class(agent_class(kind))(checkpoint, 'cuda', world_model=world_model, **config)
+        _agent[key] = tracing_agent_class(ev.agent_class(kind))(checkpoint, 'cuda', world_model=world_model, **config)
     return _agent[key]
 
 
@@ -179,7 +160,7 @@ def main():
     p.add_argument('checkpoint', type=Path)
     p.add_argument('--world-model', type=Path, required=True)
     p.add_argument('--goals', type=Path, required=True)
-    p.add_argument('--kind', choices=('goal', 'reach', 'approach', 'grasp', 'progress'), default='goal')
+    p.add_argument('--kind', choices=ev.GOAL_KINDS, default='goal')
     p.add_argument('--config', default='{"candidates":16,"generate":16,"execute":1,"tau":0.25}')
     p.add_argument('--split', default='val')
     p.add_argument('--start-seed', type=int, default=100000)
