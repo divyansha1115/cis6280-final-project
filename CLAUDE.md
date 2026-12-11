@@ -68,13 +68,15 @@ Gotchas:
 - `agent_s` grows with GPU contention. Compare it only between runs with the same `--gpus`/`--workers` on an otherwise idle machine.
 - Each episode is seeded with `scene_seed + 1e6 * sample_seed`, so two planner variants behave identically until their decisions first differ. That makes scene-by-scene comparison effective. Episodes are bit-reproducible only on the same GPU with nothing else on it: another run sharing the GPU, or a different GPU, shifts the floating-point results enough to change an episode, e.g. scene 100287 went from 3 boxes to 2 under contention. Even so, a 100-episode screen has a paired SE of about 0.05–0.10 boxes.
 
-## Traces for review: baseline vs whole-path planner
+## Shared traces: baseline vs whole-path planner
 
-The traces live on the workstation (ws) under this checkout, `/mnt/nvme1n1p1/home/div11/world_model_class/cis6280-final-project/runs/` (gitignored, not in git). The `users` group can read them, but only div11 can write there. Anyone else should treat the checkout as read-only and write their own outputs to a separate directory. The repo's `.venv` can be used as is: `/mnt/nvme1n1p1/home/div11/world_model_class/cis6280-final-project/.venv/bin/python`.
+A shared copy of the traces is on the workstation (ws) in `/mnt/ws01hdd1/shared/cis6280-traces/`. Everyone in the `users` group can read and write it, so analysis outputs can go next to the traces. It holds both trace folders, the two comparisons and the val300 subgoals (`goals/scripted-val300-every80/goals.npz`). Copied on 2026-12-11.
+
+The originals stay in div11's checkout under `runs/`, which is gitignored. To use the repo's tools, work in your own clone (`git clone -b reach-planner /mnt/nvme1n1p1/home/div11/world_model_class/cis6280-final-project`, then `bash scripts/setup.sh`) and pass paths in the shared folder. Reading the traces doesn't need the model checkpoints or the dataset.
 
 Both runs cover the first 100 val scenes with policy seed 0. Episodes are paired by scene: same scene, same seed, so the two planners behave identically until their first different decision.
-- `runs/trace-baseline-val100-s0`: `GoalPlanningAgent`, 1.53 mean boxes.
-- `runs/trace-traj-min-val100-s0`: whole-path score, 1.86 mean boxes. It was recorded as `--kind traj --config '{"score":"min"}'`, which makes the same decisions as today's `PathPlanningAgent` (`--kind path`).
+- `trace-baseline-val100-s0`: `GoalPlanningAgent`, 1.53 mean boxes.
+- `trace-traj-min-val100-s0`: whole-path score, 1.86 mean boxes. It was recorded as `--kind traj --config '{"score":"min"}'`, which makes the same decisions as today's `PathPlanningAgent` (`--kind path`).
 
 Each run holds:
 - `summary.json`: the `evaluate.py` report; per-episode results are under `episodes`.
@@ -103,14 +105,16 @@ Each run holds:
   The baseline's `analysis/` also has the latent probe outputs.
 
 Comparisons already made:
-- `runs/compare-trajmin-vs-base.json`: the 100-scene paired comparison.
-- `runs/official300/compare-trajmin.md`: the official 300 × {0, 2, 3} table. The official runs are `evaluate.py` reports only, without traces.
+- `compare-trajmin-vs-base.json`: the 100-scene paired comparison.
+- `compare-trajmin-official300.md`: the official 300 × {0, 2, 3} table. The official runs are `evaluate.py` reports only, without traces.
 
-To redo a comparison without writing into the checkout:
+The checkout's copies are `runs/compare-trajmin-vs-base.json` and `runs/official300/compare-trajmin.md`.
 
-    python analysis/compare_runs.py runs/trace-baseline-val100-s0 runs/trace-traj-min-val100-s0 --goals dataset/goals/scripted-val300-every80/goals.npz --out <your dir>/compare
+To redo a comparison (S = the shared folder):
 
-`failure_analysis.py` writes into `<trace dir>/analysis/`. To run it on another trace, make a directory of your own with symlinks to that trace's `summary.json` and `ep-*.npz` files, and run it on that directory.
+    python analysis/compare_runs.py $S/trace-baseline-val100-s0 $S/trace-traj-min-val100-s0 --goals $S/goals/scripted-val300-every80/goals.npz --out $S/<name>
+
+`failure_analysis.py <trace dir>` writes into `<trace dir>/analysis/`, which already holds results for both runs.
 
 ## Course grading constraints (planning track)
 
