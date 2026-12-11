@@ -202,8 +202,33 @@ To redo a comparison (S = the shared folder):
     - Lateness penalty, cost = min_t (d_t / gap_m + 0.2 · t / T): **1.25 (−0.59 ± 0.18; 4/13/15)**. Early subgoal advances 12% → 22%: it favours plans that copy the subgoal's hand pose quickly over the slower box work. Option removed.
     - CEM, one round (Gaussian fitted element-wise to the 4 best chunks, 16 new chunks clipped to valid actions, best of all 32 by the whole-path score): **1.28 (−0.56 ± 0.25; 5/11/16)**. A CEM chunk was chosen in 59% of decisions: off-policy chunks exploit the world model's optimism (they are predicted to reach the subgoal and don't); early advances 12% → 27%. Code removed (it needed a `predict()`/`refine()` split of `GoalPlanningAgent.step`, also reverted).
     - Near-path score, min over only the first k predicted blocks (`horizon` option, removed; two runs sharing the GPUs): **k = 4: 0.94 (−0.91 ± 0.20; 3/9/20); k = 8: 1.00 (−0.84 ± 0.22; 3/11/18)**; ≥3 boxes 22% → 0%, stall episodes 81% → 97%, early advances 12% → 22–24%. A short window rewards plans that match the subgoal's hand pose right away; the far end of the 8-s prediction is what carries the slower box work, so the full horizon is needed.
+    - Confirm before advancing (`confirm` = 2: advance only after the threshold holds on 2 decisions in a row; two runs sharing the GPUs): **1.84 (+0.00 ± 0.17; 10/14/8)**; early advances unchanged at 12%, stall episodes 81% → 84%. Option removed.
     - Pattern: every change that favours plans which look like the subgoal sooner (lateness penalty, near-path score, lookahead to the next subgoal) or that searches harder against the world model (CEM) hurt, and each raised early subgoal advances. The full 8-s whole-path score is the one that helped.
+  - **More candidates: no gain.** `candidates` = 32. On the 32-scene screen (two runs sharing the GPUs) it gave 2.03 (+0.19 ± 0.28; 13/8/11), but on 100 val scenes, seed 0, alone (`runs/run_path_cand32_val100.sh` → `runs/trace-path-cand32-val100-s0`) it gave **1.84 vs 1.86 (−0.02 ± 0.16; 34/31/35)**. ≥3 boxes 28% → 31%, stall episodes 82% → 75%, advances/ep 10.2 → 11.4, early advances 12% → 21%. `agent_s` 1.10× the 16-candidate run (1.16× baseline). It changes most episodes but nets nothing, like the progress planner. The 32-scene screen overstated it.
   - Not ported into `GoalPlanningAgent` / `colab.ipynb` (the README's planner entry point); not yet tried together with the reach/grasp rules.
-- **Still untested:** warm-starting from the previous plan, and more candidates (also needed for a score-vs-compute curve).
+- **Stall analysis of the whole-path planner** (2026-12-11, offline, `runs/trace-traj-min-val100-s0` vs `runs/trace-baseline-val100-s0`; truth for labels only):
+  - Stalls (≥400 steps on one subgoal, 99 in 100 episodes) are an empty-hand problem: the hand holds no box in 97 of 99.
+  - In the 200 steps before a stall: no box picked up 45%, a box lost (drop or failed lift) 34%, a box just placed 20%.
+  - Only 18% of stalled subgoals show more boxes stacked than reality, so the subgoal index is mostly right. Detecting an index that has run ahead from the latent is at chance (AUROC 0.50): earlier-subgoal distances don't tell.
+  - Inside stalls the world model predicts the chosen plan closes 0.22 of the gap (normalized) in 8 s; reality closes 0.02. The agent can measure this shortfall itself, from its own prediction and the later frame latent. Only 6.5% of stall decisions have any candidate predicted below the threshold.
+  - Candidates are similar: first-block action spread across the 16 candidates is ~40% of the spread over time.
+  - Scoring the candidates against the previous subgoal instead of the stalled one changes the choice 74% of the time.
+  - The executed plan's closest predicted block is in blocks 13–16 47% of the time, in blocks 1–4 21%.
+- **Stall retry: no effect, option removed.** `PathPlanningAgent(retry_back=k)` (removed): after `retry_after` = 160 control steps on one subgoal, score candidates against the subgoal k earlier for `retry_steps` = 80 steps, then return. The subgoal index and its advance rule are unchanged; `select_mode` was 3 on retry decisions in its traces. It was first planned with a stall detector based on prediction shortfall (predicted subgoal distance 3 s ahead vs reached), but offline that detector is at chance (AUROC 0.46), so it uses a dwell timer. Once 160 steps are spent on a subgoal, 54% of dwells end in a 400+ stall.
+  - 32-scene screen (two runs sharing the GPUs, vs 1.84): k = 1 → 2.00 (+0.16 ± 0.10; 6/24/2); k = 2 → 1.97 (+0.12 ± 0.10; 5/25/2; early advances 12% → 5%). Retry is 17–18% of decisions.
+  - 100 val scenes, seed 0, alone, k = 1 (`runs/run_path_retry1_val100.sh` → `runs/trace-path-retry1-val100-s0`): **1.90 vs 1.86 (+0.04 ± 0.06; 14/77/9)**; vs baseline +0.37 ± 0.13. ≥2 boxes 60% → 66%, 4 boxes 10% → 7%. `agent_s` unchanged. The screen overstated it again.
+  - **Official 300 × {0, 2, 3}** (`runs/run_retry1_300.sh` → `runs/official300/retry1-s*`, same command and settings as `trajmin-s*`; table in `runs/official300/compare-retry1.md`): **1.72** (1.75 / 1.69 / 1.73), vs the whole-path planner **+0.00 ± 0.02** (95% CI −0.04 to +0.04; 92 better / 704 same / 104 worse of 900), vs baseline +0.33 ± 0.04. `agent_s` 1.00×. No effect.
+- **Summary of the colour-free work:** the whole-path score (`PathPlanningAgent`, official 1.72 vs 1.39) is the only change that helped, and the code keeps only it. Removed after failing, with results above:
+  - lateness penalty: −0.59 on 32 scenes;
+  - next-subgoal lookahead: −0.66 on 32 scenes;
+  - near-path horizon: −0.84 to −0.91 on 32 scenes;
+  - CEM: −0.56 on 32 scenes;
+  - confirm before advancing: ±0 on 32 scenes;
+  - 32 candidates: −0.02 on 100 scenes;
+  - stall retry: +0.00 official;
+  - progress-first planner: −0.03 on 100 scenes.
+
+  32-scene screens overstated gains twice (+0.19 → −0.02; +0.16 → +0.04 → +0.00), so confirm any gain on 100 scenes before trusting it.
+- **Still untested:** warm-starting from the previous plan.
 - **GPU memory:** each evaluation worker needs about 1.2 GB per GPU. Two concurrent runs at 32 workers each ran out of memory; 24 each works.
 
