@@ -218,6 +218,13 @@ To redo a comparison (S = the shared folder):
   - 32-scene screen (two runs sharing the GPUs, vs 1.84): k = 1 → 2.00 (+0.16 ± 0.10; 6/24/2); k = 2 → 1.97 (+0.12 ± 0.10; 5/25/2; early advances 12% → 5%). Retry is 17–18% of decisions.
   - 100 val scenes, seed 0, alone, k = 1 (`runs/run_path_retry1_val100.sh` → `runs/trace-path-retry1-val100-s0`): **1.90 vs 1.86 (+0.04 ± 0.06; 14/77/9)**; vs baseline +0.37 ± 0.13. ≥2 boxes 60% → 66%, 4 boxes 10% → 7%. `agent_s` unchanged. The screen overstated it again.
   - **Official 300 × {0, 2, 3}** (`runs/run_retry1_300.sh` → `runs/official300/retry1-s*`, same command and settings as `trajmin-s*`; table in `runs/official300/compare-retry1.md`): **1.72** (1.75 / 1.69 / 1.73), vs the whole-path planner **+0.00 ± 0.02** (95% CI −0.04 to +0.04; 92 better / 704 same / 104 worse of 900), vs baseline +0.33 ± 0.04. `agent_s` 1.00×. No effect.
+- **Subgoal threshold sweep for the whole-path planner** (`runs/run_tau_sweep_val100.sh` → `runs/trace-path-tau*-val100-s0`; 100 val scenes, seed 0, each alone; vs τ = 0.25, 1.86):
+  - τ = 0.15: 1.77 (−0.09 ± 0.13);
+  - τ = 0.2: 1.82 (−0.04 ± 0.12);
+  - τ = 0.35: 1.73 (−0.13 ± 0.11);
+  - τ = 0.5: 1.89 (+0.03 ± 0.12; 36/30/34).
+
+  All within noise. A looser τ trades stalls for early advances: at 0.5, stall episodes fall 82% → 64%, final subgoal rises 11.2 → 14.6, and early advances rise 12% → 31%. τ = 0.5 (nominal best) went to the official benchmark: `runs/run_tau05_300.sh` → `runs/official300/tau05-s*`; table in `runs/official300/compare-tau05.md`. **1.70** (1.79 / 1.64 / 1.68) vs τ = 0.25 **−0.02 ± 0.05** (95% CI −0.11 to +0.07; 273/352/275). Keep τ = 0.25.
 - **Summary of the colour-free work:** the whole-path score (`PathPlanningAgent`, official 1.72 vs 1.39) is the only change that helped, and the code keeps only it. Removed after failing, with results above:
   - lateness penalty: −0.59 on 32 scenes;
   - next-subgoal lookahead: −0.66 on 32 scenes;
@@ -226,6 +233,7 @@ To redo a comparison (S = the shared folder):
   - confirm before advancing: ±0 on 32 scenes;
   - 32 candidates: −0.02 on 100 scenes;
   - stall retry: +0.00 official;
+  - subgoal threshold τ (0.15–0.5): within noise on 100 scenes; τ = 0.5 −0.02 official;
   - progress-first planner: −0.03 on 100 scenes.
 
   32-scene screens overstated gains twice (+0.19 → −0.02; +0.16 → +0.04 → +0.00), so confirm any gain on 100 scenes before trusting it.
