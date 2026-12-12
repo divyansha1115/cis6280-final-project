@@ -70,13 +70,14 @@ Gotchas:
 
 ## Shared traces: baseline vs whole-path planner
 
-A shared copy of the traces is on the workstation (ws) in `/mnt/ws01hdd1/shared/cis6280-traces/`. Everyone in the `users` group can read and write it, so analysis outputs can go next to the traces. It holds both trace folders, the two comparisons and the val300 subgoals (`goals/scripted-val300-every80/goals.npz`). Copied on 2026-12-11.
+A shared copy of the traces is on the workstation (ws) in `/mnt/ws01hdd1/shared/cis6280-traces/`. Everyone in the `users` group can read and write it, so analysis outputs can go next to the traces. It holds the baseline, whole-path and whole-path + warm-start (`trace-path-warm-val100-s0`, added 2026-12-12) trace folders, each with its `analysis/` (failure and deep analysis), the comparisons (`compare-warm-vs-base.json`: all three on 100 scenes; `compare-ablation.md`: the official 300 × 3 ablation) and the val300 subgoals (`goals/scripted-val300-every80/goals.npz`). Copied on 2026-12-11.
 
 The originals stay in div11's checkout under `runs/`, which is gitignored. To use the repo's tools, work in your own clone (`git clone -b reach-planner /mnt/nvme1n1p1/home/div11/world_model_class/cis6280-final-project`, then `bash scripts/setup.sh`) and pass paths in the shared folder. Reading the traces doesn't need the model checkpoints or the dataset.
 
-Both runs cover the first 100 val scenes with policy seed 0. Episodes are paired by scene: same scene, same seed, so the two planners behave identically until their first different decision.
+All three runs cover the first 100 val scenes with policy seed 0. Episodes are paired by scene: same scene, same seed, so the planners behave identically until their first different decision.
 - `trace-baseline-val100-s0`: `GoalPlanningAgent`, 1.53 mean boxes.
 - `trace-traj-min-val100-s0`: whole-path score, 1.86 mean boxes. It was recorded as `--kind traj --config '{"score":"min"}'`, which makes the same decisions as today's `PathPlanningAgent` (`--kind path`).
+- `trace-path-warm-val100-s0`: whole path + warm start, 2.28 mean boxes. It was recorded with the warm option then on `PathPlanningAgent`; today's `GoalPlanningAgent(path=True, warm=True)` (`--kind warmpath`) takes identical actions. In its traces the warm candidate is index 16 (`best == 16` after the first decision).
 
 Each run holds:
 - `summary.json`: the `evaluate.py` report; per-episode results are under `episodes`.
@@ -241,6 +242,13 @@ To redo a comparison (S = the shared folder):
     - both: **2.14**.
 
     The changes interact: the warm start alone hurts, but on top of the whole-path score it adds +0.42. With the final-latent score, the old plan is judged only 8 s ahead, where the world model is most optimistic, so committing locks onto plans that look good at the end and don't do the work. The whole-path score is a sounder basis for keeping a plan.
+  - **Analysis of the warm-start traces** (2026-12-12; `runs/trace-path-warm-val100-s0/analysis/` from `failure_analysis.py` and `deep_analysis.py`, which were also run on `runs/trace-traj-min-val100-s0`; three-way table in `runs/compare-warm-vs-base.json`). 100 val scenes, seed 0, values for baseline → whole path → whole path + warm:
+    - Mean boxes 1.53 → 1.86 → 2.28. Levels reached: 2 boxes 48 → 60 → 74 episodes, 3 boxes 13 → 28 → 42, 4 boxes 2 → 10 → 22. First stack at step 351 → 328 → 292.
+    - The gain is mostly grasping. Grasp failure rate 35% → 29% → 20%; attempts per placement 2.30 → 2.06 → 1.70. Lift given an attempt: short boxes 64% → 69% → 87%, tall boxes 48% → 66% → 68%. Lifts 188 → 230 → 273, placements 138 → 165 → 204.
+    - Commitment: consecutive plans are now consistent. Plan change between decisions (same-time distance) 2.03 → 2.04 → 0.26; free-hand wrist reversals per block 31% → 28% → 21%. The old plan is kept in 54% of decisions, about equally with an empty hand (55%), touching a box (51%) or holding one (52%). Commitments are short: median 1.5 s, 90th percentile 4 s, longest 22 s. So it is steadier plans, not long open-loop runs.
+    - World model: real 8-s improvement toward the subgoal (normalized) 0.12 → 0.20 → 0.38, against predicted 0.44 → 0.47 → 0.51. The plans it commits to are the ones whose predictions come true more often.
+    - Remaining failures: drops (38 episodes labelled drop, 64 drop events, as for whole path). Tall boxes drop after half of their lifts (49%); short boxes only 8%. 58% of drops are released above stack height. Collapses 20 → 20 → 13 events. Idle episodes 39 → 29 → 28.
+    - Stalls (400+ steps on a subgoal) 98 → 83 → 59 episodes, all with an empty hand. Downside: the subgoal index runs ahead of reality more (decisions ahead 9% → 13% → 25%; early advances 9% → 12% → 23%), and 38% of the remaining stalls are on a subgoal showing more boxes than are stacked, against 18% for whole path.
   - Why it works: stacking a box takes a reach–grasp–lift–place sequence of many seconds, but without the warm start the planner draws 16 new plans every 0.5 s and nothing carries over, so reaches are abandoned halfway. Committing to a plan until a better one appears lets them finish.
 - **Summary of the colour-free work:** two changes helped: the whole-path score (official 1.72 vs 1.39) and the warm start on top of it (2.14), both in `WarmPathPlanningAgent`. Removed after failing, with results above:
   - lateness penalty: −0.59 on 32 scenes;
