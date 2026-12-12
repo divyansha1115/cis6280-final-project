@@ -106,6 +106,28 @@ A chunk that passes through the subgoal state part-way and then moves on no long
 
 Paired over the same scenes and seeds: **+0.33 boxes** (95% CI +0.25 to +0.42; +0.31 / +0.35 / +0.34 by seed), better in 369, same in 311 and worse in 220 of 900 episodes, at **0.99×** the baseline's planning time. To reproduce, run the benchmark command above with `--kind path` (same `--configs`) and compare with `analysis/compare_official.py runs/official300/goal runs/official300/path`. These runs were made with an earlier experimental class that computed the same score; see `CLAUDE.md`.
 
+### Colour-free planner: whole path + warm start (best without colour)
+
+`WarmPathPlanningAgent` ([`assignment/training/planning/warm_path_agent.py`](assignment/training/planning/warm_path_agent.py), `--kind warmpath`) adds two changes to `GoalPlanningAgent`. Each has a switch, so the contribution of each can be measured. Like `PathPlanningAgent`, it uses only camera frames, subgoal images and the frozen models.
+
+- **`path`, the whole-path score:** run the candidate whose predicted path comes closest to the subgoal, as `PathPlanningAgent` does above.
+- **`warm`, the warm start:** add one candidate that continues the plan executed at the previous decision. Its blocks not yet executed are kept unchanged (given to the policy as clean, noise level 0), and the diffusion-forcing policy fills in only the new last block. The old plan is kept only when it still scores best. This is the planning README's suggestion to "warm-start from the previous plan".
+
+Without the warm start, the planner draws 16 new plans every 0.5 s and nothing carries over, so a reach or grasp that takes several seconds is often dropped halfway for an unrelated plan.
+
+| Planner (300 validation scenes × seeds 0, 2, 3) | `path` | `warm` | ≥1 | ≥2 | ≥3 | 4 | Grasp | Mean boxes | Δ vs baseline (95% CI) | Planning time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `GoalPlanningAgent` (baseline, rerun here) | off | off | 85.4% | 41.3% | 9.8% | 2.3% | 99.4% | 1.39 | — | 1.00× |
+| warm start only | off | on | 78.1% | 31.8% | 6.4% | 0.8% | 96.7% | 1.17 | −0.22 (−0.29 to −0.15) | 1.37× |
+| whole path only (`PathPlanningAgent`) | on | off | 86.3% | 54.7% | 23.4% | 7.9% | 99.6% | 1.72 | +0.33 (+0.25 to +0.42) | 0.99× |
+| **`WarmPathPlanningAgent`** | **on** | **on** | **85.2%** | **70.1%** | **40.9%** | **18.1%** | **97.9%** | **2.14** | **+0.75 (+0.64 to +0.86)** | **1.33×** |
+
+`WarmPathPlanningAgent` scores 2.19 / 2.17 / 2.08 by seed. Against the whole path alone it gains +0.42 (95% CI +0.32 to +0.52; 417 better / 256 same / 227 worse of 900 episodes).
+
+The two changes interact. The warm start alone hurts, but on top of the whole-path score it gives most of the gain. With the baseline's score, a plan is judged only by its last predicted latent, 8 s ahead, where the world model is most optimistic, so the warm start keeps committing to plans that look good at the end and don't do the work. The whole-path score judges a plan by its closest approach along the way, which is a sounder basis for keeping it.
+
+To reproduce, run the benchmark command above with `--kind warmpath` and `--configs '{"candidates": 16, "generate": 16, "execute": 1, "tau": 0.25}'`; add `"path": false` or `"warm": false` for the ablation rows. Then compare with `analysis/compare_official.py`. The full-planner rows were made with the same logic as an experimental option of `PathPlanningAgent`; the new class takes identical actions (see `CLAUDE.md`).
+
 ### Exploratory: grasp-precision mode
 
 `GraspPlanningAgent` ([`assignment/training/planning/grasp_agent.py`](assignment/training/planning/grasp_agent.py), `--kind grasp`) adds one rule to the reach planner: when the fingers are open next to a resting box, run the candidate whose fingers close nearest the box centre. On the first 100 validation scenes with seed 0 it scored 2.16 against 1.98 for the reach planner (+0.18 ± 0.09). This is not yet confirmed on the full benchmark and is not part of the numbers above.

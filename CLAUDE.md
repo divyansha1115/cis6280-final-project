@@ -34,7 +34,7 @@ Pipeline commands with their full arguments are in `assignment/training/README.m
 - **`assignment/training/`**: the canonical pipeline code.
   - `data/`: `task.py` (`StackTaskEnv`, `TaskConfig`, the 1795-step four-box task with privileged features), `scripted.py` and `teacher.py` (scripted controller and the privileged BC teacher that produce demonstrations), `signals.py` (action noise, rewards, events), `recording.py` (v0.3 trajectory format), `cache.py` (frame and action cache, which defines `STRIDE = 5` and `RAW_ACTION_DIM = 25`), `encode.py` (latent memmap).
   - `training/`: `jepa.py` (`StackJEPA`: encoder to a 192-D latent, a predictor with context 3, and an inverse-dynamics term or LeWM SIGReg), `policy.py` (`DFPolicy`, a diffusion-forcing policy over 16 action blocks), `finetune_onpolicy.py` (finetunes only the predictor and action encoder; the encoder stays frozen so the latents, the policy and the subgoals stay valid).
-  - `planning/`: `agent.py` (`LatentPolicyAgent`, `GoalPlanningAgent`), `goals.py` (subgoal rendering), `evaluate.py` (parallel closed-loop evaluation, one JSON report per (checkpoint, config, seed); `AGENTS` maps each `--kind` to its class, and `run_traced.py` uses the same table). Our planners: `path_agent.py`, `reach_agent.py`, `grasp_agent.py`.
+  - `planning/`: `agent.py` (`LatentPolicyAgent`, `GoalPlanningAgent`), `goals.py` (subgoal rendering), `evaluate.py` (parallel closed-loop evaluation, one JSON report per (checkpoint, config, seed); `AGENTS` maps each `--kind` to its class, and `run_traced.py` uses the same table). Our planners: `warm_path_agent.py` (best colour-free), `path_agent.py`, `reach_agent.py`, `grasp_agent.py`.
 - **Compatibility layers**: most `cube_pick/stack_*.py` files (for example `stack_jepa.py`, `stack_bc.py`) and many `scripts/*.py` files are thin re-exports or wrappers of `assignment.training.*`. Edit the `assignment/` module, not the wrapper. `assignment/training/_cli.py` runs a `scripts/` file as a module and registers it in `sys.modules` so that worker processes can unpickle its functions.
 
 ### Key conventions
@@ -225,7 +225,23 @@ To redo a comparison (S = the shared folder):
   - τ = 0.5: 1.89 (+0.03 ± 0.12; 36/30/34).
 
   All within noise. A looser τ trades stalls for early advances: at 0.5, stall episodes fall 82% → 64%, final subgoal rises 11.2 → 14.6, and early advances rise 12% → 31%. τ = 0.5 (nominal best) went to the official benchmark: `runs/run_tau05_300.sh` → `runs/official300/tau05-s*`; table in `runs/official300/compare-tau05.md`. **1.70** (1.79 / 1.64 / 1.68) vs τ = 0.25 **−0.02 ± 0.05** (95% CI −0.11 to +0.07; 273/352/275). Keep τ = 0.25.
-- **Summary of the colour-free work:** the whole-path score (`PathPlanningAgent`, official 1.72 vs 1.39) is the only change that helped, and the code keeps only it. Removed after failing, with results above:
+- **Warm start + whole path: the best colour-free planner, `WarmPathPlanningAgent`** (`assignment/training/planning/warm_path_agent.py`, `--kind warmpath`, tests in `tests/test_warm_path_agent.py`). It has two switches for ablations, `path` (whole-path score) and `warm`, both on by default; with both off it reproduces `GoalPlanningAgent`.
+  - Warm start: one extra candidate continues the previous plan. Its blocks not yet executed are kept clean (noise level 0), and the policy fills in only the new last block by diffusion-forcing inpainting. All candidates still come from the frozen policy, and the old plan wins only when it still scores best.
+  - The benchmark runs used the same logic as experimental options on `PathPlanningAgent` (`warm`, `refine`; removed). With the real models on CPU over 6 decisions, the new class gives identical actions in all four switch settings, against `GoalPlanningAgent`, `PathPlanningAgent` and the old options.
+  - **100 val scenes**, seed 0, vs whole path (1.86; `runs/run_sampler_val100.sh`):
+    - warm start: **2.28 (+0.42 ± 0.15; 47/26/27)**. It keeps the old plan in 54% of decisions; 4 boxes 10% → 22%, stall episodes 82% → 51%; `agent_s` 1.27×.
+    - refinement (re-noise the 4 best candidates to t = 0.4 and denoise 3 policy variants of each): **1.67 (−0.19 ± 0.16)**. Removed.
+    - warm + refine: stopped unfinished.
+  - **Official 300 × {0, 2, 3}** (`runs/run_warm_300.sh` → `runs/official300/warm-s*`, then `PathPlanningAgent(warm=true)`; table in `runs/official300/compare-warm.md`): **2.14** (2.19 / 2.17 / 2.08). ≥1 85.2%, ≥2 70.1%, ≥3 40.9%, 4 18.1%, grasp 97.9%. vs baseline **+0.75 ± 0.06** (95% CI 0.64–0.86; 507/212/181); vs whole path alone **+0.42 ± 0.05** (95% CI 0.32–0.52; 417/256/227). **`agent_s` 1.33× baseline.** Above the colour-based reach planner (2.02) without colour.
+  - **Ablation, official 300 × {0, 2, 3}** (warm start only via `--kind warmpath`, `path=false`: `runs/run_warmonly_300.sh` → `runs/official300/warmonly-s*`; full table in `runs/official300/compare-ablation.md`):
+    - neither (baseline): 1.39;
+    - warm only: **1.17** (1.16 / 1.21 / 1.14), **−0.22 ± 0.04** vs baseline (95% CI −0.29 to −0.15; 207/344/349); ≥3 boxes 6.4%, 4 boxes 0.8%; `agent_s` 1.37×;
+    - path only: 1.72;
+    - both: **2.14**.
+
+    The changes interact: the warm start alone hurts, but on top of the whole-path score it adds +0.42. With the final-latent score, the old plan is judged only 8 s ahead, where the world model is most optimistic, so committing locks onto plans that look good at the end and don't do the work. The whole-path score is a sounder basis for keeping a plan.
+  - Why it works: stacking a box takes a reach–grasp–lift–place sequence of many seconds, but without the warm start the planner draws 16 new plans every 0.5 s and nothing carries over, so reaches are abandoned halfway. Committing to a plan until a better one appears lets them finish. Not ported into `GoalPlanningAgent` / `colab.ipynb` yet.
+- **Summary of the colour-free work:** two changes helped: the whole-path score (official 1.72 vs 1.39) and the warm start on top of it (2.14), both in `WarmPathPlanningAgent`. Removed after failing, with results above:
   - lateness penalty: −0.59 on 32 scenes;
   - next-subgoal lookahead: −0.66 on 32 scenes;
   - near-path horizon: −0.84 to −0.91 on 32 scenes;
@@ -234,9 +250,10 @@ To redo a comparison (S = the shared folder):
   - 32 candidates: −0.02 on 100 scenes;
   - stall retry: +0.00 official;
   - subgoal threshold τ (0.15–0.5): within noise on 100 scenes; τ = 0.5 −0.02 official;
-  - progress-first planner: −0.03 on 100 scenes.
+  - progress-first planner: −0.03 on 100 scenes;
+  - policy-guided refinement: −0.19 on 100 scenes.
 
   32-scene screens overstated gains twice (+0.19 → −0.02; +0.16 → +0.04 → +0.00), so confirm any gain on 100 scenes before trusting it.
-- **Still untested:** warm-starting from the previous plan.
+- **Still untested:** combining the warm start with the reach/grasp rules (colour).
 - **GPU memory:** each evaluation worker needs about 1.2 GB per GPU. Two concurrent runs at 32 workers each ran out of memory; 24 each works.
 

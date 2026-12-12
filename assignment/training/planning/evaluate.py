@@ -23,6 +23,7 @@ AGENTS = {
     'df': ('agent', 'LatentPolicyAgent'),
     'goal': ('agent', 'GoalPlanningAgent'),
     'path': ('path_agent', 'PathPlanningAgent'),
+    'warmpath': ('warm_path_agent', 'WarmPathPlanningAgent'),
     'reach': ('reach_agent', 'ReachPlanningAgent'),
     'approach': ('reach_agent', 'ApproachPlanningAgent'),
     'grasp': ('grasp_agent', 'GraspPlanningAgent'),
