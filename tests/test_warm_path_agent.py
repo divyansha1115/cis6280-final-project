@@ -1,6 +1,5 @@
-"""Planner with a whole-path score (path) and a warm-started candidate (warm), each switchable."""
+"""GoalPlanningAgent's two switches, whole-path score (path) and warm start (warm), and the planner that turns both on."""
 import unittest
-from unittest import mock
 
 try:
     import torch
@@ -48,13 +47,6 @@ class WarmPathAgent(unittest.TestCase):
     def test_single_candidate_runs_it(self):
         self.assertEqual(bare_agent().select(None, None, None, self.goal), 0)
 
-    def test_warm_off_uses_the_baseline_step(self):
-        from assignment.training.planning.agent import GoalPlanningAgent
-        agent = bare_agent(warm=False)
-        with mock.patch.object(GoalPlanningAgent, 'step', return_value='baseline step') as step:
-            self.assertEqual(agent.step('frame'), 'baseline step')
-        step.assert_called_once_with('frame')
-
     def test_denoise_lands_on_the_policy_target_and_keeps_clean_blocks(self):
         target = torch.randn(1, 4, 3)
         agent = bare_agent(target=target)
@@ -71,12 +63,15 @@ class WarmPathAgent(unittest.TestCase):
         self.assertTrue(torch.equal(out[0, :3], plan[1:]))
         self.assertTrue(torch.allclose(out[0, 3], target[0, 3], atol=1e-5))
 
-    def test_both_on_by_default(self):
+    def test_switches_off_in_the_baseline_and_on_in_the_planner(self):
         import inspect
+        from assignment.training.planning.agent import GoalPlanningAgent
         from assignment.training.planning.warm_path_agent import WarmPathPlanningAgent
-        params = inspect.signature(WarmPathPlanningAgent.__init__).parameters
-        self.assertTrue(params['path'].default)
-        self.assertTrue(params['warm'].default)
+        for cls, on in ((GoalPlanningAgent, False), (WarmPathPlanningAgent, True)):
+            params = inspect.signature(cls.__init__).parameters
+            self.assertIs(params['path'].default, on)
+            self.assertIs(params['warm'].default, on)
+        self.assertFalse(GoalPlanningAgent.path or GoalPlanningAgent.warm)
 
     def test_registered_as_kind_warmpath(self):
         from assignment.training.planning import evaluate

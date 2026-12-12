@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project
 
 MuJoCo simulator plus the CIS 6280 assignment on stacking four boxes with a latent world model. A 22-joint Sharpa Wave hand on a 3-DoF wrist stage stacks four boxes (two 55 mm tall, two 85 mm tall) in a goal zone using only two wrist-camera RGB views. The assignment has two tracks:
-- **Planning track** (`assignment/planning/`): the world model and policy stay frozen; you improve `GoalPlanningAgent` in `assignment/training/planning/agent.py`. Its code is duplicated in `assignment/planning/colab.ipynb`, so keep the two in sync.
+- **Planning track** (`assignment/planning/`): the world model and policy stay frozen; you improve `GoalPlanningAgent` in `assignment/training/planning/agent.py`. Its code is duplicated in `assignment/planning/colab.ipynb` (cell 7, copied verbatim from `agent.py`), so keep the two in sync. Our planner is `GoalPlanningAgent`'s `path` and `warm` switches (off by default = baseline; the notebook's evaluation cell turns both on).
 - **Training track** (`assignment/training/`): a five-stage pipeline (data, world model, policy, on-policy finetuning, evaluation). Every stage's output is on Hugging Face (`YongYong/cis6280-stack-world-models-v2`, `YongYong/cis6280-stack-datasets-v2`).
 
 ## Commands
@@ -34,7 +34,7 @@ Pipeline commands with their full arguments are in `assignment/training/README.m
 - **`assignment/training/`**: the canonical pipeline code.
   - `data/`: `task.py` (`StackTaskEnv`, `TaskConfig`, the 1795-step four-box task with privileged features), `scripted.py` and `teacher.py` (scripted controller and the privileged BC teacher that produce demonstrations), `signals.py` (action noise, rewards, events), `recording.py` (v0.3 trajectory format), `cache.py` (frame and action cache, which defines `STRIDE = 5` and `RAW_ACTION_DIM = 25`), `encode.py` (latent memmap).
   - `training/`: `jepa.py` (`StackJEPA`: encoder to a 192-D latent, a predictor with context 3, and an inverse-dynamics term or LeWM SIGReg), `policy.py` (`DFPolicy`, a diffusion-forcing policy over 16 action blocks), `finetune_onpolicy.py` (finetunes only the predictor and action encoder; the encoder stays frozen so the latents, the policy and the subgoals stay valid).
-  - `planning/`: `agent.py` (`LatentPolicyAgent`, `GoalPlanningAgent`), `goals.py` (subgoal rendering), `evaluate.py` (parallel closed-loop evaluation, one JSON report per (checkpoint, config, seed); `AGENTS` maps each `--kind` to its class, and `run_traced.py` uses the same table). Our planners: `warm_path_agent.py` (best colour-free), `path_agent.py`, `reach_agent.py`, `grasp_agent.py`.
+  - `planning/`: `agent.py` (`LatentPolicyAgent`, `GoalPlanningAgent`), `goals.py` (subgoal rendering), `evaluate.py` (parallel closed-loop evaluation, one JSON report per (checkpoint, config, seed); `AGENTS` maps each `--kind` to its class, and `run_traced.py` uses the same table). `GoalPlanningAgent` has two switches, `path` and `warm`, both off by default (the README baseline). Our planners: `warm_path_agent.py` (best colour-free; both switches on) and `path_agent.py` (`path` on) are thin subclasses that only set the switches; `reach_agent.py` and `grasp_agent.py` (colour) build on `select()`.
 - **Compatibility layers**: most `cube_pick/stack_*.py` files (for example `stack_jepa.py`, `stack_bc.py`) and many `scripts/*.py` files are thin re-exports or wrappers of `assignment.training.*`. Edit the `assignment/` module, not the wrapper. `assignment/training/_cli.py` runs a `scripts/` file as a module and registers it in `sys.modules` so that worker processes can unpickle its functions.
 
 ### Key conventions
@@ -205,7 +205,7 @@ To redo a comparison (S = the shared folder):
     - Confirm before advancing (`confirm` = 2: advance only after the threshold holds on 2 decisions in a row; two runs sharing the GPUs): **1.84 (+0.00 ± 0.17; 10/14/8)**; early advances unchanged at 12%, stall episodes 81% → 84%. Option removed.
     - Pattern: every change that favours plans which look like the subgoal sooner (lateness penalty, near-path score, lookahead to the next subgoal) or that searches harder against the world model (CEM) hurt, and each raised early subgoal advances. The full 8-s whole-path score is the one that helped.
   - **More candidates: no gain.** `candidates` = 32. On the 32-scene screen (two runs sharing the GPUs) it gave 2.03 (+0.19 ± 0.28; 13/8/11), but on 100 val scenes, seed 0, alone (`runs/run_path_cand32_val100.sh` → `runs/trace-path-cand32-val100-s0`) it gave **1.84 vs 1.86 (−0.02 ± 0.16; 34/31/35)**. ≥3 boxes 28% → 31%, stall episodes 82% → 75%, advances/ep 10.2 → 11.4, early advances 12% → 21%. `agent_s` 1.10× the 16-candidate run (1.16× baseline). It changes most episodes but nets nothing, like the progress planner. The 32-scene screen overstated it.
-  - Not ported into `GoalPlanningAgent` / `colab.ipynb` (the README's planner entry point); not yet tried together with the reach/grasp rules.
+  - Now the `path` switch of `GoalPlanningAgent`; not yet tried together with the reach/grasp rules.
 - **Stall analysis of the whole-path planner** (2026-12-11, offline, `runs/trace-traj-min-val100-s0` vs `runs/trace-baseline-val100-s0`; truth for labels only):
   - Stalls (≥400 steps on one subgoal, 99 in 100 episodes) are an empty-hand problem: the hand holds no box in 97 of 99.
   - In the 200 steps before a stall: no box picked up 45%, a box lost (drop or failed lift) 34%, a box just placed 20%.
@@ -225,9 +225,10 @@ To redo a comparison (S = the shared folder):
   - τ = 0.5: 1.89 (+0.03 ± 0.12; 36/30/34).
 
   All within noise. A looser τ trades stalls for early advances: at 0.5, stall episodes fall 82% → 64%, final subgoal rises 11.2 → 14.6, and early advances rise 12% → 31%. τ = 0.5 (nominal best) went to the official benchmark: `runs/run_tau05_300.sh` → `runs/official300/tau05-s*`; table in `runs/official300/compare-tau05.md`. **1.70** (1.79 / 1.64 / 1.68) vs τ = 0.25 **−0.02 ± 0.05** (95% CI −0.11 to +0.07; 273/352/275). Keep τ = 0.25.
-- **Warm start + whole path: the best colour-free planner, `WarmPathPlanningAgent`** (`assignment/training/planning/warm_path_agent.py`, `--kind warmpath`, tests in `tests/test_warm_path_agent.py`). It has two switches for ablations, `path` (whole-path score) and `warm`, both on by default; with both off it reproduces `GoalPlanningAgent`.
+- **Warm start + whole path: the best colour-free planner.** It is `GoalPlanningAgent(path=True, warm=True)`, in `agent.py` and `colab.ipynb` as the assignment asks. `WarmPathPlanningAgent` (`warm_path_agent.py`, `--kind warmpath`, tests in `tests/test_warm_path_agent.py`) is the same class with both switches on by default. Either switch can be turned off for ablations; both off is the baseline.
   - Warm start: one extra candidate continues the previous plan. Its blocks not yet executed are kept clean (noise level 0), and the policy fills in only the new last block by diffusion-forcing inpainting. All candidates still come from the frozen policy, and the old plan wins only when it still scores best.
   - The benchmark runs used the same logic as experimental options on `PathPlanningAgent` (`warm`, `refine`; removed). With the real models on CPU over 6 decisions, the new class gives identical actions in all four switch settings, against `GoalPlanningAgent`, `PathPlanningAgent` and the old options.
+  - When the switches moved into `GoalPlanningAgent` (2026-12-12), the baseline, path, warmpath (all three switch settings), reach and grasp planners gave identical actions before and after (same CPU check against commit `e4d8740`).
   - **100 val scenes**, seed 0, vs whole path (1.86; `runs/run_sampler_val100.sh`):
     - warm start: **2.28 (+0.42 ± 0.15; 47/26/27)**. It keeps the old plan in 54% of decisions; 4 boxes 10% → 22%, stall episodes 82% → 51%; `agent_s` 1.27×.
     - refinement (re-noise the 4 best candidates to t = 0.4 and denoise 3 policy variants of each): **1.67 (−0.19 ± 0.16)**. Removed.
@@ -240,7 +241,7 @@ To redo a comparison (S = the shared folder):
     - both: **2.14**.
 
     The changes interact: the warm start alone hurts, but on top of the whole-path score it adds +0.42. With the final-latent score, the old plan is judged only 8 s ahead, where the world model is most optimistic, so committing locks onto plans that look good at the end and don't do the work. The whole-path score is a sounder basis for keeping a plan.
-  - Why it works: stacking a box takes a reach–grasp–lift–place sequence of many seconds, but without the warm start the planner draws 16 new plans every 0.5 s and nothing carries over, so reaches are abandoned halfway. Committing to a plan until a better one appears lets them finish. Not ported into `GoalPlanningAgent` / `colab.ipynb` yet.
+  - Why it works: stacking a box takes a reach–grasp–lift–place sequence of many seconds, but without the warm start the planner draws 16 new plans every 0.5 s and nothing carries over, so reaches are abandoned halfway. Committing to a plan until a better one appears lets them finish.
 - **Summary of the colour-free work:** two changes helped: the whole-path score (official 1.72 vs 1.39) and the warm start on top of it (2.14), both in `WarmPathPlanningAgent`. Removed after failing, with results above:
   - lateness penalty: −0.59 on 32 scenes;
   - next-subgoal lookahead: −0.66 on 32 scenes;

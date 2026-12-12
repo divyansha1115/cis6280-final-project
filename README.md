@@ -108,7 +108,7 @@ Paired over the same scenes and seeds: **+0.33 boxes** (95% CI +0.25 to +0.42; +
 
 ### Colour-free planner: whole path + warm start (best without colour)
 
-`WarmPathPlanningAgent` ([`assignment/training/planning/warm_path_agent.py`](assignment/training/planning/warm_path_agent.py), `--kind warmpath`) adds two changes to `GoalPlanningAgent`. Each has a switch, so the contribution of each can be measured. Like `PathPlanningAgent`, it uses only camera frames, subgoal images and the frozen models.
+As the assignment asks, the planner is in `GoalPlanningAgent` itself ([`assignment/training/planning/agent.py`](assignment/training/planning/agent.py), same code in [`colab.ipynb`](assignment/planning/colab.ipynb)), as two switches, `path` and `warm`. Both are off by default, which is exactly the baseline, and the notebook's evaluation cell turns both on. `WarmPathPlanningAgent` ([`warm_path_agent.py`](assignment/training/planning/warm_path_agent.py), `--kind warmpath`) is the same class with both switches on by default. Each switch can be turned off separately, so the contribution of each can be measured. Like `PathPlanningAgent`, it uses only camera frames, subgoal images and the frozen models.
 
 - **`path`, the whole-path score:** run the candidate whose predicted path comes closest to the subgoal, as `PathPlanningAgent` does above.
 - **`warm`, the warm start:** add one candidate that continues the plan executed at the previous decision. Its blocks not yet executed are kept unchanged (given to the policy as clean, noise level 0), and the diffusion-forcing policy fills in only the new last block. The old plan is kept only when it still scores best. This is the planning README's suggestion to "warm-start from the previous plan".
@@ -126,7 +126,7 @@ Without the warm start, the planner draws 16 new plans every 0.5 s and nothing c
 
 The two changes interact. The warm start alone hurts, but on top of the whole-path score it gives most of the gain. With the baseline's score, a plan is judged only by its last predicted latent, 8 s ahead, where the world model is most optimistic, so the warm start keeps committing to plans that look good at the end and don't do the work. The whole-path score judges a plan by its closest approach along the way, which is a sounder basis for keeping it.
 
-To reproduce, run the benchmark command above with `--kind warmpath` and `--configs '{"candidates": 16, "generate": 16, "execute": 1, "tau": 0.25}'`; add `"path": false` or `"warm": false` for the ablation rows. Then compare with `analysis/compare_official.py`. The full-planner rows were made with the same logic as an experimental option of `PathPlanningAgent`; the new class takes identical actions (see `CLAUDE.md`).
+To reproduce, run the benchmark command above with `--kind warmpath` and `--configs '{"candidates": 16, "generate": 16, "execute": 1, "tau": 0.25}'`; add `"path": false` or `"warm": false` for the ablation rows. Then compare with `analysis/compare_official.py`. `--kind goal` with `"path": true, "warm": true` runs the same planner. The full-planner rows were made with the same logic as an experimental option of `PathPlanningAgent`; the current code takes identical actions (see `CLAUDE.md`).
 
 ### Exploratory: grasp-precision mode
 
