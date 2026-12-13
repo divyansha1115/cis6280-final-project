@@ -4,18 +4,18 @@
 # got are in results/official300/. Run each alone on the GPUs so agent_s ratios are comparable (3x cap).
 #
 #   bash scripts/experiments/official300.sh            # all four planners
-#   bash scripts/experiments/official300.sh warm       # only ours
+#   bash scripts/experiments/official300.sh path_warm  # only ours
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export MUJOCO_GL=egl
 BASE='"candidates":16,"generate":16,"execute":1,"tau":0.25'
 declare -A CONFIG=(
-  [goal]="{$BASE}"                                # baseline GoalPlanningAgent
-  [trajmin]="{$BASE,\"path\":true}"               # whole-path score only
-  [warmonly]="{$BASE,\"warm\":true}"              # warm start only
-  [warm]="{$BASE,\"path\":true,\"warm\":true}"    # ours: whole path + warm start
+  [baseline]="{$BASE}"                              # baseline GoalPlanningAgent
+  [path_only]="{$BASE,\"path\":true}"               # whole-path score only
+  [warm_only]="{$BASE,\"warm\":true}"               # warm start only
+  [path_warm]="{$BASE,\"path\":true,\"warm\":true}" # ours: whole path + warm start
 )
-for name in ${@:-goal trajmin warmonly warm}; do
+for name in ${@:-baseline path_only warm_only path_warm}; do
   for seed in 0 2 3; do
     out=runs/official300/$name-s$seed
     if compgen -G "$out/*.json" > /dev/null; then echo "skip $out (done)"; continue; fi

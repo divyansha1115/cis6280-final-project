@@ -6,7 +6,7 @@ planning README's benchmark table, each planner's per-seed and seed-averaged res
 planner's paired difference in peak stacked boxes against the reference over the same scenes and
 seeds, and its mean agent_s per episode relative to the reference.
 
-  python analysis/compare_official.py results/official300/goal results/official300/warm
+  python analysis/compare_official.py results/official300/baseline results/official300/path_warm
 """
 import argparse
 import glob

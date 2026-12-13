@@ -5,7 +5,7 @@ ours, so cells above the diagonal are episodes where ours stacks more. Also prin
 from the same reports that ``analysis/compare_official.py`` doesn't: the better / same / worse counts and the
 mean ``agent_s`` per episode (seconds) of each planner.
 
-Input: the official ``evaluate.py`` reports in ``results/official300/`` (``goal/`` = baseline, ``warm/`` = ours;
+Input: the official ``evaluate.py`` reports in ``results/official300/`` (``baseline/`` = baseline, ``path_warm/`` = ours;
 one JSON per policy seed 0, 2, 3), made by ``scripts/experiments/official300.sh``.
 
 Usage:
@@ -44,7 +44,7 @@ def main():
     p = parser(__doc__, traces=False)
     p.add_argument('--official', type=Path, default=REPO/'results'/'official300')
     args = p.parse_args()
-    base, ours = episodes(args.official/'goal'), episodes(args.official/'warm')
+    base, ours = episodes(args.official/'baseline'), episodes(args.official/'path_warm')
     assert base.keys() == ours.keys() and len(base) == 900
     M = np.zeros((5, 5), int)  # rows (y) = ours, columns (x) = baseline
     for k in base:
