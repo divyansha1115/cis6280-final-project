@@ -20,7 +20,12 @@ Each episode writes <out>/ep-<scene>-s<sample_seed>.npz with:
   placed        (T,) int8                info['placed'] after each control step
   truth_<key>   (T+1, ...)               privileged simulator history (object poses, contacts, support)
   sub_steps     (M,) int32               control step of each subgoal in the scripted reference run
+  pred_all      (B, K, H, 192) f16       only with --save-paths: predicted latents of every candidate
 plus <out>/summary.json in the evaluate.py report format (same per-episode fields).
+
+--device cpu runs without the GPUs: the models run on CPU and MuJoCo renders through Mesa's software
+EGL (llvmpipe). The agent and the episode loop are unchanged, but the random draws (CPU generator)
+and floating point differ from a GPU run, so episodes don't match GPU traces of the same scenes.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -38,6 +43,23 @@ sys.path.insert(0, str(ROOT))
 from assignment.training.planning import evaluate as ev  # noqa: E402
 
 _agent = {}
+_opts = dict(device='cuda', save_paths=False)
+CPU_ENV = dict(MUJOCO_GL='egl', EGL_PLATFORM='surfaceless', CUDA_VISIBLE_DEVICES='',
+               __EGL_VENDOR_LIBRARY_FILENAMES='/usr/share/glvnd/egl_vendor.d/50_mesa.json')
+
+
+def init_cpu_worker(threads, save_paths):
+    import os
+    os.environ.update(CPU_ENV)
+    os.environ.pop('MUJOCO_EGL_DEVICE_ID', None)
+    import torch
+    torch.set_num_threads(threads)
+    _opts.update(device='cpu', save_paths=save_paths)
+
+
+def init_gpu_worker(counter, gpus, save_paths):
+    ev.init_worker(counter, gpus)
+    _opts.update(save_paths=save_paths)
 
 
 def tracing_agent_class():
@@ -85,6 +107,8 @@ def tracing_agent_class():
                                cand_dist=self.last_distance.cpu().numpy(),
                                pred_final=pred[:, -1].half().cpu().numpy(),
                                pred_best=pred[best].half().cpu().numpy())
+                    if _opts['save_paths']:
+                        rec.update(pred_all=pred.half().cpu().numpy())
                 else:                   # one candidate: the policy alone, no world model rollout
                     rec = dict(best=0, cand_actions=raw(self.plan[None], self))
             z = self.frames[-1]
@@ -100,7 +124,7 @@ def get_agent(checkpoint, world_model, config):
     key = json.dumps([checkpoint, world_model, config], sort_keys=True)
     if key not in _agent:
         _agent.clear()
-        _agent[key] = tracing_agent_class()(checkpoint, 'cuda', world_model=world_model, **config)
+        _agent[key] = tracing_agent_class()(checkpoint, _opts['device'], world_model=world_model, **config)
     return _agent[key]
 
 
@@ -165,6 +189,8 @@ def run_episode(job):
         arrays.update(cand_dist=np.stack([r['cand_dist'] for r in tr if 'cand_dist' in r]),
                       pred_final=np.stack([r['pred_final'] for r in tr if 'cand_dist' in r]),
                       pred_best=np.stack([r['pred_best'] for r in tr if 'cand_dist' in r]))
+    if any('pred_all' in r for r in tr):
+        arrays.update(pred_all=np.stack([r['pred_all'] for r in tr if 'cand_dist' in r]))
     for key in history[0]:
         arrays['truth_'+key] = np.stack([h[key] for h in history])
     path = Path(out)/f'ep-{seed}-s{sample_seed}.npz'
@@ -192,6 +218,9 @@ def main():
     p.add_argument('--sample-seed', type=int, default=0)
     p.add_argument('--gpus', default='0,1')
     p.add_argument('--workers', type=int, default=48)
+    p.add_argument('--device', choices=['cuda', 'cpu'], default='cuda')
+    p.add_argument('--threads', type=int, default=4, help='torch threads per worker with --device cpu')
+    p.add_argument('--save-paths', action='store_true', help='also save every candidate\'s predicted latents')
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
 
@@ -205,17 +234,19 @@ def main():
     task = dict(target_count=args.target_count, horizon=args.horizon, terminate_on_ground=False)
     args.out.mkdir(parents=True, exist_ok=True)
     ctx = mp.get_context('spawn')
-    gpus = [int(g) for g in args.gpus.split(',')]
     jobs = [(str(args.checkpoint), str(args.world_model), config, s, task, args.resolution, str(args.goals),
              args.sample_seed, str(args.out)) for s in seeds]
+    if args.device == 'cpu':
+        init, initargs = init_cpu_worker, (args.threads, args.save_paths)
+    else:
+        init, initargs = init_gpu_worker, (ctx.Value('i', 0), [int(g) for g in args.gpus.split(',')], args.save_paths)
     t0 = time.time()
-    with ProcessPoolExecutor(args.workers, mp_context=ctx, initializer=ev.init_worker,
-                             initargs=(ctx.Value('i', 0), gpus)) as pool:
+    with ProcessPoolExecutor(args.workers, mp_context=ctx, initializer=init, initargs=initargs) as pool:
         results = list(pool.map(run_episode, jobs))
     summary = ev.summarize(results, args.target_count)
     summary['mean_max_placed'] = float(np.mean([r['max_placed'] for r in results]))
     summary['mean_agent_s'] = float(np.mean([r['agent_s'] for r in results]))
-    report = dict(code=ev.code_version(), kind='goal-traced', policy=str(args.checkpoint),
+    report = dict(code=ev.code_version(), kind='goal-traced', device=args.device, policy=str(args.checkpoint),
                   world_model=str(args.world_model), config=config, split=args.split, goals=str(args.goals),
                   sample_seed=args.sample_seed, seeds=[seeds[0], seeds[-1]], task=task, summary=summary,
                   wall_s=round(time.time()-t0, 1), command=' '.join(sys.argv), episodes=results)
