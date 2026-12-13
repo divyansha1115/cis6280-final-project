@@ -82,21 +82,28 @@ class GoalPlanningAgent(LatentPolicyAgent):
       4. Execute the first `execute` blocks of the candidate whose final predicted latent
          z_hat_{k+generate} is closest in squared L2 distance to the active subgoal g_m.
 
+    Two switches change steps 2 and 4; both off (the default) is the baseline above.
+      path: score each candidate by the closest point of its predicted path,
+            min_t ||z_hat_t - g_m||^2, instead of its final predicted latent.
+      warm: add one candidate that continues the previously executed chunk: its blocks not yet
+            executed are kept unchanged and the policy fills in only the new last block
+            (diffusion-forcing inpainting, kept blocks given as clean, noise level 0).
+
     Goals are an ordered subgoal sequence; the index advances monotonically
     while ||z - g_m||_2^2 < tau * ||g_m - g_{m-1}||_2^2, with g_{-1} the latent of init_frame.
     Call reset(goal_frames, init_frame, seed) per episode and step(frame) every STRIDE steps.
     """
 
-    def __init__(self, policy_path, device='cuda', candidates=16, tau=.25, **kwargs):
+    def __init__(self, policy_path, device='cuda', candidates=16, tau=.25, path=False, warm=False, **kwargs):
         super().__init__(policy_path, device, **kwargs)
-        self.candidates, self.tau = candidates, tau
+        self.candidates, self.tau, self.path, self.warm = candidates, tau, path, warm
         self.goals = None
 
     def reset(self, goal_frames=None, init_frame=None, seed=None):
         if goal_frames is not None and init_frame is None:
             raise ValueError('init_frame is required with goal_frames')
         super().reset(seed)
-        self.frames, self.executed, self.index = [], [], 0
+        self.frames, self.executed, self.index, self.plan = [], [], 0, None
         self.last_distance = self.goals = self.gap = None
         if goal_frames is not None:
             self.goals = self._encode(np.asarray(goal_frames))
@@ -127,8 +134,14 @@ class GoalPlanningAgent(LatentPolicyAgent):
         if not self.queue:
             pctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             n = self.candidates
+            warm = self.warm and n > 1
+            if warm and self.plan is None:
+                n += 1      # no plan to continue yet: one more fresh chunk, so every decision has the same count
             blocks = self.policy.sample(torch.stack(pctx)[None].expand(n, -1, -1), self.generate, self.n_steps,
                                         self.lag, self.generator)
+            if warm and self.plan is not None:
+                blocks = torch.cat([blocks, self.continue_plan(torch.stack(pctx)[None], self.plan)])
+                n += 1
             best = 0
             if n > 1:
                 # Pair the C-1 earlier context frames with the C-1 blocks executed after them,
@@ -139,9 +152,30 @@ class GoalPlanningAgent(LatentPolicyAgent):
                     pred = self.encoder.rollout(torch.stack(self.frames)[None].expand(n, -1, -1),
                                                 self.encoder.action_encoder(acts), self.generate)
                 self.last_distance = (pred[:, -1].float()-goal).square().sum(-1)
-                best = int(self.last_distance.argmin())
+                if self.path:   # closest point of each predicted path instead of its final latent
+                    best = int((pred.float()-goal).square().sum(-1).min(1).values.argmin())
+                else:
+                    best = int(self.last_distance.argmin())
+            self.plan = blocks[best]
             raw = np.clip(blocks[best, :self.execute].cpu().numpy()*self.a_std+self.a_mean, -1, 1)
             self.queue = list(raw.reshape(-1, STRIDE, RAW_ACTION_DIM))
         block = self.queue.pop(0)
         self.executed.append(torch.from_numpy((block.reshape(-1)-self.a_mean)/self.a_std).to(self.device))
         return block
+
+    def continue_plan(self, ctx, plan):
+        """plan (generate, 125) without its executed blocks, plus new last blocks from the policy."""
+        new = torch.randn((self.execute, plan.size(-1)), device=self.device, generator=self.generator)
+        x = torch.cat([plan[self.execute:], new])[None]
+        t = torch.zeros(1, len(plan), device=self.device)
+        t[:, -self.execute:] = 1
+        return self.denoise(ctx, x, t)
+
+    def denoise(self, ctx, x, t):
+        """Euler-integrate the policy from per-block noise levels t (n, h) to 0 with step 1/n_steps,
+        as policy.sample does. Blocks at noise level 0 are clean context and stay unchanged."""
+        while (t > 0).any():
+            t_next = (t-1/self.n_steps).clamp(min=0)
+            x = x+(t_next-t)[..., None]*self.policy(ctx, x, t).float()
+            t = t_next
+        return x
