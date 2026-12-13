@@ -52,10 +52,10 @@ hf download YongYong/cis6280-stack-datasets-v2 --repo-type dataset --local-dir d
   --goals dataset/goals/scripted-val300-every80/goals.npz \
   --scenes 300 --target-count 4 --horizon 1795 --sample-seeds 0 2 3 \
   --configs '{"candidates":16,"generate":16,"execute":1,"tau":0.25,"path":true,"warm":true}' \
-  --gpus 0,1 --workers 48 --out-dir runs/official300/warm
+  --gpus 0,1 --workers 48 --out-dir runs/official300/path_warm
 ```
 
-[`scripts/experiments/official300.sh`](scripts/experiments/official300.sh) runs all four rows of the table, and `python analysis/compare_official.py results/official300/goal results/official300/trajmin results/official300/warmonly results/official300/warm` prints the table and paired differences. Run one evaluation at a time on an otherwise idle machine. GPU contention slows `agent_s` and can change individual episodes. On 2× RTX 5090 with 48 workers, a seed takes about 30 minutes, and each worker needs about 1.2 GB of GPU memory.
+[`scripts/experiments/official300.sh`](scripts/experiments/official300.sh) runs all four rows of the table, and `python analysis/compare_official.py results/official300/baseline results/official300/path_only results/official300/warm_only results/official300/path_warm` prints the table and paired differences. Run one evaluation at a time on an otherwise idle machine. GPU contention slows `agent_s` and can change individual episodes. On 2× RTX 5090 with 48 workers, a seed takes about 30 minutes, and each worker needs about 1.2 GB of GPU memory.
 
 ### Score vs compute (number of candidates N)
 
