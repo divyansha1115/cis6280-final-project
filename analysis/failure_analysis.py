@@ -85,13 +85,18 @@ def analyse_episode(ep, stage_steps_ref):
     dwell = np.diff(np.concatenate([[0], adv, [B]]))*STRIDE
     # Longest stay on one subgoal: how close it came to the advance threshold, what the hand did.
     starts, ends = np.concatenate([[0], adv]), np.concatenate([adv, [B]])
-    k = int(np.argmax(ends-starts))
-    s0, s1 = int(starts[k]), int(ends[k])
-    ratio = ep['goal_dist'][s0:s1]/ep['gap'][gi[s0]]
-    stall = dict(start=s0*STRIDE, steps=(s1-s0)*STRIDE, min_ratio=float(ratio.min()), median_ratio=float(np.median(ratio)),
-                 free_hand=float((stage[s0*STRIDE:s1*STRIDE] == 0).mean()),
-                 attempts=sum(e['event'] == 'grasp_attempt' and s0*STRIDE <= e['step'] < s1*STRIDE for e in evs),
-                 goal_vs_real=int(np.sign(ref_boxes[gi[s0]]-actual[s0])))
+
+    def stall_stats(k):
+        s0, s1 = int(starts[k]), int(ends[k])
+        ratio = ep['goal_dist'][s0:s1]/ep['gap'][gi[s0]]
+        return dict(start=s0*STRIDE, steps=(s1-s0)*STRIDE, min_ratio=float(ratio.min()),
+                    median_ratio=float(np.median(ratio)), free_hand=float((stage[s0*STRIDE:s1*STRIDE] == 0).mean()),
+                    attempts=sum(e['event'] == 'grasp_attempt' and s0*STRIDE <= e['step'] < s1*STRIDE for e in evs),
+                    goal_vs_real=int(np.sign(ref_boxes[gi[s0]]-actual[s0])))
+    stall = stall_stats(int(np.argmax(ends-starts)))
+    # The same, leaving out stays on the last subgoal (nothing to advance to), as in report Fig. `subgoal`.
+    not_last = np.flatnonzero(gi[starts] < len(sub_steps)-1)
+    stall_not_last = stall_stats(int(not_last[np.argmax((ends-starts)[not_last])])) if len(not_last) else None
     lag = [a['step']-int(sub_steps[a['goal']-1]) for a in advances]
 
     # World model: 1-step error of the chosen candidate vs a copy-last baseline, and 16-block optimism.
@@ -116,7 +121,7 @@ def analyse_episode(ep, stage_steps_ref):
     return dict(max_placed=max_placed, final_placed=int(placed[-1]), peak=peak, label=label, events=evs,
                 counts=Counter(e['event'] for e in evs), n_after=n_after, side_any=bool(side.any()),
                 placed=placed, stage=stage, gi=gi, actual=actual, reached_boxes=reached_boxes, ahead=ahead, behind=behind,
-                advances=advances, dwell=dwell, stall=stall, lag=lag, ref_boxes=ref_boxes, n_goals=len(sub_steps), wm=wm)
+                advances=advances, dwell=dwell, stall=stall, stall_not_last=stall_not_last, lag=lag, ref_boxes=ref_boxes, n_goals=len(sub_steps), wm=wm)
 
 
 def style(ax, title=None, xlabel=None, ylabel=None):
@@ -196,18 +201,23 @@ def main():
     dwell = np.concatenate([e['dwell'] for e in eps])
     ahead_frac = np.mean(np.concatenate([e['ahead'] >= 1 for e in eps]))
     behind_frac = np.mean(np.concatenate([e['behind'] >= 1 for e in eps]))
+    def stall_summary(st):
+        return dict(
+            episodes=len(st), start_step_median=float(np.median([x['start'] for x in st])),
+            length_steps_median=float(np.median([x['steps'] for x in st])),
+            closest_ratio_quartiles=np.percentile([x['min_ratio'] for x in st], [25, 50, 75]).round(3).tolist(),
+            median_ratio_quartiles=np.percentile([x['median_ratio'] for x in st], [25, 50, 75]).round(3).tolist(),
+            closest_below_0_35=float(np.mean([x['min_ratio'] < .35 for x in st])),
+            closest_below_0_5=float(np.mean([x['min_ratio'] < .5 for x in st])),
+            free_hand_fraction=float(np.mean([x['free_hand'] for x in st])),
+            zero_grasp_attempts=float(np.mean([x['attempts'] == 0 for x in st])),
+            subgoal_vs_real_boxes=dict(Counter({1: 'subgoal_more', 0: 'same', -1: 'subgoal_fewer'}[x['goal_vs_real']]
+                                               for x in st)))
     stuck = [e for e in eps if e['dwell'].max() >= 400]
-    st = [e['stall'] for e in stuck]
-    stalls = dict(
-        episodes=len(st), start_step_median=float(np.median([x['start'] for x in st])),
-        length_steps_median=float(np.median([x['steps'] for x in st])),
-        closest_ratio_quartiles=np.percentile([x['min_ratio'] for x in st], [25, 50, 75]).round(3).tolist(),
-        median_ratio_quartiles=np.percentile([x['median_ratio'] for x in st], [25, 50, 75]).round(3).tolist(),
-        closest_below_0_35=float(np.mean([x['min_ratio'] < .35 for x in st])),
-        closest_below_0_5=float(np.mean([x['min_ratio'] < .5 for x in st])),
-        free_hand_fraction=float(np.mean([x['free_hand'] for x in st])),
-        zero_grasp_attempts=float(np.mean([x['attempts'] == 0 for x in st])),
-        subgoal_vs_real_boxes=dict(Counter({1: 'subgoal_more', 0: 'same', -1: 'subgoal_fewer'}[x['goal_vs_real']] for x in st)))
+    stalls = stall_summary([e['stall'] for e in stuck])
+    # Leaving out the last subgoal (report Fig. `subgoal`, Sec. 4.3 and 6.1).
+    st_nl = [e['stall_not_last'] for e in eps if e['stall_not_last'] and e['stall_not_last']['steps'] >= 400]
+    stalls_not_last = stall_summary(st_nl)
     m = dict(
         episodes=n, mean_max_placed=float(np.mean([e['max_placed'] for e in eps])),
         max_placed_hist={k: sum(e['max_placed'] == k for e in eps) for k in range(5)},
@@ -230,6 +240,7 @@ def main():
             episodes_ever_behind=sum(bool((e['behind'] >= 1).any()) for e in eps),
             dwell_steps_median=float(np.median(dwell)), dwell_steps_p90=float(np.percentile(dwell, 90)),
             episodes_stuck_400plus_steps=len(stuck), longest_stall=stalls,
+            episodes_stuck_400plus_steps_not_last=len(st_nl), longest_stall_not_last=stalls_not_last,
             mean_advance_lag_steps=float(np.mean([l for e in eps for l in e['lag']]))),
     )
     if eps[0]['wm']:
