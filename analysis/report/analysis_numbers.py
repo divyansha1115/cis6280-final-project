@@ -39,7 +39,7 @@ def main():
         k: r(met[k]['subgoals']['early_advance_frac']) for k in ('path', 'warmpath')}
 
     w = met['warmpath']
-    stall = w['subgoals']['longest_stall']
+    stall = w['subgoals']['longest_stall_not_last']  # stays on subgoals that can still advance (Fig. subgoal)
     fh = deep['funnel_by_height']
     num['6.1 ours'] = dict(
         mean_boxes=w['mean_max_placed'],
@@ -54,8 +54,8 @@ def main():
         placement_given_lift={h: r(fh[h]['placement_given_lift']) for h in ('55', '85')},
         collapse_per_placement={h: r(fh[h]['collapse_per_placement']) for h in ('55', '85')},
         episodes_ending_below_peak=w['episodes_losing_boxes_by_end'],
-        episodes_stuck_400_steps=dict(ours=w['subgoals']['episodes_stuck_400plus_steps'],
-                                      baseline=met['baseline']['subgoals']['episodes_stuck_400plus_steps']),
+        episodes_stuck_400_steps=dict(ours=w['subgoals']['episodes_stuck_400plus_steps_not_last'],
+                                      baseline=met['baseline']['subgoals']['episodes_stuck_400plus_steps_not_last']),
         longest_stall=dict(hand_empty=r(stall['free_hand_fraction']), no_grasp_attempt=r(stall['zero_grasp_attempts']),
                            subgoal_shows_more_boxes=stall['subgoal_vs_real_boxes']['subgoal_more'],
                            of=stall['episodes']))
