@@ -43,7 +43,7 @@ plt.rcParams.update({
 
 def main():
     p = parser(__doc__, traces=False)
-    p.add_argument('--curve', type=Path, default=REPO/'runs'/'curve'/'curve.json')
+    p.add_argument('--curve', type=Path, default=REPO/'results'/'curve'/'curve.json')
     args = p.parse_args()
     rows = json.load(open(args.curve))
     pts = {(q['kind'], q['n']): q for q in rows}

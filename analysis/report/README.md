@@ -23,7 +23,7 @@ figure there as `.pdf` and `.png`, and prints the numbers it quotes and writes t
   on the baseline (`GOALS` = `dataset/goals/scripted-val300-every80/goals.npz`).
 - **CPU trace** for Fig. `pathhelps` (b): the whole-path planner on 16 scenes, saving every candidate's predicted
   path (`run_traced.py ... --scenes 16 --device cpu --save-paths --config '{"path": true}'`).
-- **`curve.json`** for Fig. `compute`: `analysis/plot_compute_curve.py` on the Experiment B runs.
+- **`curve.json`** for Fig. `compute`: committed in `results/curve/` (`analysis/plot_compute_curve.py` on the Experiment B runs).
 - **Official reports** for Fig. `paired`: `results/official300/` (in the repo).
 
 The traces take ~1-3 GB each and are not in the repo.
@@ -51,7 +51,7 @@ for s in extract_decisions extract_warm; do python analysis/report/$s.py --trace
 for s in fig_progress fig_subgoal_stats; do python analysis/report/$s.py; done
 python analysis/report/fig_pathhelps.py --cpu-trace runs/trace-path-cpu-val16-s0
 for s in fig_warmhelps fig_failures analysis_numbers; do python analysis/report/$s.py --traces runs; done
-python analysis/report/fig_compute.py --curve runs/curve/curve.json
+python analysis/report/fig_compute.py --curve results/curve/curve.json
 python analysis/report/fig_paired.py
 MUJOCO_GL=egl python analysis/report/fig_env.py
 ```
